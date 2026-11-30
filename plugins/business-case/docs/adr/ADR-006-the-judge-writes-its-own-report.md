@@ -1,6 +1,6 @@
 # ADR-006 — The judge writes its own report; a coach copy cannot end the loop
 
-**Status:** Accepted · **Date:** 2026-10-27 · **Amended:** 2026-11-03 (v0.5.0, the analyst write allow)
+**Status:** Accepted · **Date:** 2026-10-27 · **Amended:** 2026-11-11 (v0.11.2, the plan pre-check of the analyst write allow); 2026-11-03 (v0.5.0, the analyst write allow)
 
 Operator decision, 2026-10-27 (plan 1, resolution 6). Amended the same day by
 the operator's decision that no file tool writes anywhere in a case folder
@@ -34,8 +34,10 @@ When the Write is refused, its final message is the whole JSON and nothing else.
 
 ### Three hooks, one handler
 
-`hooks/hooks.json` declares three hooks. All run
-`hooks-handlers/judge_guard.py`, in a different mode each.
+`hooks/hooks.json` declares three guard hooks of the judge. All run
+`hooks-handlers/judge_guard.py`, in a different mode each. It also declares the
+5 hooks of the runner guard (`runner_guard.py`, ADR-016) and the brain hook of
+the case graph (ADR-015): they are not part of the judge guard.
 
 **The write guard** (`PreToolUse`, matcher `Write|Edit|MultiEdit|NotebookEdit`,
 mode `pre-write`). Code writes every file in a case folder: `business-case.md`
@@ -107,7 +109,11 @@ returns `allow` for one call only when all of these hold:
   cancelled or expired, and no other brief of that type is open;
 - neither the reply nor its receipt exists yet;
 - the reply's `brief_sha256` equals the `sha256:` line of that brief, the
-  digest of the brief's other lines, not of the file.
+  digest of the brief's other lines, not of the file;
+- for a plan brief, the reply's own text passes the plan rules of
+  `team-reply --check`: the schema and the rules on the cards, the card ids,
+  `follow_up` and `runs`. An error in that check allows the Write, and
+  `team-reply --check` then decides (STORY-387).
 
 The guard refuses an analyst every other write, anywhere. The dispatch guard
 refuses an analyst dispatch whose prompt is not, byte for byte, the text of
@@ -325,25 +331,24 @@ grant too, and a later card answer does not bring it back: in the 2026-11-04
 live run, every `bc.py` call after the first typed reply asked. It allows any
 `bc.py` subcommand while the command runs, not only the ones the command's
 steps name. The probe also measured that a call with a shell default value in
-it asks every time, grant or no grant.
+it asks every time, grant or no grant. ADR-016 (2026-11-09) adds a hook that
+approves the exact `bc.py` and runner script calls in a session that runs a
+build: that approval does not end with the turn.
 
 The same line holds a second group of grants for the runners the command
-starts (STORY-168, 2026-11-06): for each of the five plugins whose runners the
-coach starts, the scripts of the plugin, the folder of its result files, and
-the answers file of the case. A runner uses the rules of the conversation that
-starts it, so its own tools list gives it nothing. The group is as narrow as
-the pattern syntax allows: it names each plugin, and it grants no wider path.
-The verifier measured it in a live run (2026-11-06): the script grants reach
-the runner, but a `Write` rule with a path does not match a write, because
-Claude Code checks a file write against the `Edit` rules. The result-file
-grant is therefore `Edit(/.<plugin>/results/*.json)`.
+starts (STORY-168, 2026-11-06; changed by STORY-188 and STORY-190, 2026-11-09).
+The verifier measured in a live run (2026-11-06) that a `Write` rule with a path
+does not match a write, because Claude Code checks a file write against the
+`Edit` rules. So the folder grant of each of the five plugins whose runners the
+coach starts is `Edit(/.<plugin>/**)`: it covers the result files, the run
+folder and the session folder of the runner. The answers file of the case has
+the grant `Read(**/team/answers-*.json)`.
 
-Two limits stay open (decision of the orchestrator, 2026-11-06). First, a `*`
-in a `Bash` pattern matches any text, with spaces, so a `uv run` command with
-other words in front and a plugin script path at the end can match a grant.
-The runners call their own scripts, and this plugin cannot change their
-prompts, so a `run-plugin` command in `bc.py` cannot remove the grants. The
-closing step is a hook that allows only the exact script calls; it needs its
-own decision and a security review. Second, no grant covers the run folder
-and the session folder of a runner: those writes ask in an interactive run
-and are refused in an automated run.
+The first version of this group also held a `Bash` grant for each script of
+each plugin. A `*` in a `Bash` pattern matches any text, with spaces, so a
+`uv run` command with other words in front and a plugin script path at the end
+could match such a grant. The grant also ends with the turn. The `Bash` grants
+are therefore removed. The hook `hooks-handlers/runner_guard.py` approves the
+exact script calls of the runners instead, in a session that runs a build,
+and it does not end with the turn. ADR-016 records that decision, its limits
+and its checks.

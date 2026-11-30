@@ -1,0 +1,12 @@
+{
+  "name": "plan",
+  "displayName": "plan",
+  "version": "0.13.0",
+  "description": "Plan product work in an explicit local Beads store on one machine. Generate and develop work from a Product PRD, coordinate claims, and publish a GitHub Project without changing Product roadmap files or starting Sofa.",
+  "author": {
+    "name": "ai-advanced-futures"
+  },
+  "homepage": "https://github.com/ai-advanced-futures/cc-plugins",
+  "repository": "https://github.com/ai-advanced-futures/cc-plugins",
+  "keywords": ["planning", "beads", "roadmap", "product"]
+}

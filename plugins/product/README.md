@@ -3,13 +3,17 @@
 Product-level PRD creation and roadmap planning through lens-driven Socratic
 exploration, with full traceability from the PRD to the roadmap and to GitHub.
 
+`ask` requires knowledge 2.0.0 or later. A single known read query, including
+`regen --check`, leaves the brain hook without regeneration or checks. Writes
+retain regeneration and both checks. Compound commands retain the write-check path.
+
 ## Overview
 
 The plugin writes two OKF v0.2 bundles for each repository:
 
 | Bundle | Path | What it holds |
 |------|------|---------------|
-| PRD | `docs/product/prd/` | One page for each requirement: a problem, a persona, a need, a journey, a capability, a scope item, a metric, a risk, a constraint, a decision, or a question |
+| PRD | `docs/product/prd/` | One page for each requirement: a problem, a persona, a need, a journey, a capability, an experience (a screen structure, a state rule, or an interaction rule), a scope item, a metric, a risk, a constraint, a decision, or a question |
 | Roadmap | `docs/product/roadmap/` | One page for each work item: a project, a milestone, an epic, a feature, a story, a task, an acceptance criterion, or a run |
 
 One page holds one thing. Each relationship is a typed field in the
@@ -94,6 +98,8 @@ If `uv` is not available, run `python3` with the same path.
 | `run-checks` | Runs the declared checks of one item and writes one Run page. |
 | `github` | The GitHub round trip: `github plan`, `github apply`, and `github pull`. See "Connect a GitHub Project". |
 
+`set`, `link` and `unlink` take `--actor`. With `--actor human:<login>`, `generated.by` of the page names the person. With `--actor agent:<id>`, `generated.by` is `prd/<version>`, and the command adds 1 line to `log.md` of the bundle that names the agent, for example `* **Set**: [STORY-12](stories/STORY-12.md) size, parent, by agent:<id>, at <time>`. With no `--actor`, `generated.by` is `prd/<version>`, and no line is written. `remove` names its actor in its `Forget` line.
+
 **The exit code is the verdict.** A skill gets the verdict from the exit code,
 not from the output:
 
@@ -124,8 +130,10 @@ on the lenses before it:
 Problem → Personas → Journeys → Capabilities → Scope → Success metrics
 ```
 
-Three **satellite** lenses open when their prerequisites are met: Business
-model, Go-to-market, and Risks and assumptions.
+Four **satellite** lenses open when their prerequisites are met: Business
+model, Go-to-market, Risks and assumptions, and Experience. The `experience`
+lens is for a product with a user interface. It opens when both Journeys and
+Capabilities are met.
 
 - `/product:explore personas` goes straight to one lens.
 - `/product:explore` with no argument asks what your goal is, and offers the lenses
@@ -154,11 +162,10 @@ text outside the markers. A repository that holds the v3 file
 ### `/product:ask <question>`
 
 Answers a question about the product from the two bundles, with no write.
-Four shortcuts cover a broad question (`prd/product.md`), a capability by
-name (`prd/capabilities/index.md` and its `aliases`), a roadmap item's PRD
-reason (its `traces`), and the work state (`prd.py list`). Any other
-question goes to the `knowledge:ask` skill, which can also follow a link
-into the system design or the ADRs.
+Normal questions use `knowledge:ask` first, with knowledge 2.0.0 or later.
+Exact state and trace questions keep `prd.py list`, source `traces`, and reverse trace
+links. Unresolved names use the capability index and aliases. The PRD migration guard
+still runs before a lookup. Linked system design and ADR evidence stays available.
 
 ### `/product:explore [lens]`
 
@@ -175,7 +182,7 @@ Writes the findings into the PRD bundle:
 
 - One page for each finding, through `prd.py new`. The script gives the ID.
 - The relationships, stored one time on the page of the later lens.
-- The summary in `prd/product.md`, and one Save line in `prd/log.md`.
+- The summary in `prd/product.md`, and one Learn line in `prd/log.md`.
 - The drift check for each requirement the session changed.
 
 ### `/product:simulate [capability | --all] [--decide autonomously|interactively]`
@@ -280,11 +287,15 @@ else. It reads and writes only the bundles.
 
 Turn one Feature and its Stories into one spec file or more in
 `docs/superpowers/specs/` that `/relay:implement --spec` accepts. The skill
-infers each technical decision from an accepted ADR, a PRD Decision page, or a
-built spec, and asks the person only the rows that no source answers. It
-records each cross-cutting decision as an ADR with `lifecycle: accepted`, writes
-the path of the spec in the `spec` field of each covered Story, and sets each
-of those Stories to `ready`. The work goes on a `spec/<FEATURE-ID>` branch and
+infers each technical decision from an accepted ADR, a PRD Decision page, an
+Experience page of a Story, or a built spec, and asks the person only the rows
+that no source answers. An Experience page counts when it describes a
+Capability or a Journey that the Feature or a Story traces, or when a page
+traces it directly. A product with no Experience page gets the same spec as
+before. It records each cross-cutting decision as an ADR with
+`lifecycle: accepted`, writes the path of the spec in the `spec` field of each
+covered Story, and sets each of those Stories to `ready`. The work goes on a
+`spec/<FEATURE-ID>` branch and
 in one draft pull request, apart from the build. The skill needs the
 superpowers plugin, and it uses the relay plugin for the code summary when
 relay is present.
@@ -313,9 +324,15 @@ review. A person, or an agent with a recorded approval (`--approved-by`), sets `
    github:
      owner: acme
      number: 7
+     type_mode: labels
    ```
 
-3. Give the token the `project` scope: `gh auth refresh -s project`.
+   `type_mode: labels` gives each issue a `type:` label. `type_mode: issue_types`
+   sets the issue type of the organization.
+
+3. A classic token needs the `project` and `repo` scopes
+   (`gh auth refresh -s project`). A GitHub App needs the permissions
+   Issues: write and Projects: write.
 4. Run `/product:roadmap-sync`. It shows the change set and asks before it pushes.
 
 The three commands behind it:
@@ -330,15 +347,22 @@ Each of the three takes `--snapshot <file>`, which reads a recorded API
 snapshot instead of calling GitHub. The whole test suite runs on recorded
 snapshots.
 
+`github pull` and `github plan` also take `--save-snapshot <file>`. They write
+the snapshot that they read to the file. The plans of 1 sync read it with
+`--snapshot`, so the pull and the plans read GitHub 1 time. The file holds the
+text of each issue, so put it outside the repository.
+
 Each plan line names its subject: `create_issue_type Epic`,
 `create_field Planned start`, `create_issue STORY-12`. A `create_issue_type`
 line adds that name to every repository of the organization, not to this one,
 so the skill names it in the question before the apply.
 
-A repository that a user owns has no issue types. The push then gives each
-issue the label `type:epic`, `type:feature`, `type:story`, or `type:task`.
-An organization repository takes the same labels when the token has no
-`admin:org` scope, because GitHub makes an issue type only with that scope.
+The `type_mode` of the Project page sets the type form. `labels` gives each
+issue the label `type:epic`, `type:feature`, `type:story` or `type:task`.
+`issue_types` sets the issue type of the organization, and a repository that a
+user owns cannot use it. With no `type_mode`, a repository that a user owns
+takes `labels`, and the sync of an organization repository stops and asks for
+the value. The token of the sync never changes the mode.
 
 ## Traceability model
 
@@ -505,8 +529,9 @@ Two skills of this plugin call another plugin:
   `scripts/check-relay.sh` is the probe, and it holds the version floor.
 
 Both probes call `scripts/check-plugin.sh`, which holds the candidate search:
-the project root, the home root, then the plugin cache. Each probe holds its
-own probe file, its version floor, and its install message.
+the home root, then the plugin cache. A candidate passes only when its
+`plugin.json` names the plugin. Each probe holds its own probe file, its
+version floor, and its install message.
 
 `/product:specifying-stories` also uses other plugins that do not stop it:
 

@@ -1,5 +1,46 @@
 # Changelog
 
+## 0.7.3
+
+- The commands `check`, `humanize` and `profile` name each `lib/` file that they run in their Bash grant (`lib/<file> *`). Before, the grant `lib/*` also permitted `uv run` of a file outside the `lib/` folder through a path with `..`, and of each `lib/` file that the command does not run (STORY-313).
+
+## 0.7.2
+
+- `/prose-authenticity:profile` starts the agent `voice-profiler` in the foreground with `run_in_background: false`, and says so in a line at the top. Before, the agent could start in the background and return in a new turn that did not have the `allowed-tools` of the command, and `profile_store.py validate` was refused (STORY-312).
+
+## 0.7.1
+
+- `/prose-authenticity:humanize` no longer adds a sentence about shell commands to the prompt of the `grounded-synthesis` agent, because that agent now holds the rule, from `grounded-synthesis` 0.4.7 (STORY-191). Use `grounded-synthesis` 0.4.7 or later.
+
+## 0.7.0
+
+This version gives each agent a narrow tool grant (STORY-123).
+
+- No agent has the tool `Bash` or `Agent`. Each agent has a `tools:` line, and
+  the line holds only `Read` and `Write`, or `Read`.
+- The agent `orchestrator` is gone. The command `humanize` runs the loop in the
+  main conversation. The command `check` runs the `/check` steps. Both commands
+  start the sub-agents with the Agent tool and the full agent names.
+- The commands `check`, `humanize` and `profile` have `allowed-tools` for
+  `uv run ${CLAUDE_PLUGIN_ROOT}/lib/*`. The commands `check` and `humanize` also
+  allow the hf tier command (`uv run --with torch==2.15.0 --with transformers==5.22.2`). The
+  versions are pinned, so a new release does not run without a review.
+- The agent `detection-analyst` has the tool `Read` only. It reads the JSON
+  files that the command wrote, and it returns the report as text. The command
+  saves `report.md`, because the runtime refuses a file write by a sub-agent for
+  a report.
+- The scripts `zone_parser.py`, `correctness_checker.py`, `ste_checker.py` and
+  `fault_delta.py` have the option `--out <path>`. They write the JSON to the
+  file and print one line. An error exit writes no file.
+- The script `run_detectors.py` has the option `--gate-error-file <path>`. It
+  replaces `--gate-error`. A message from an agent reaches the script as a file,
+  never as an argument. The old option is an error (exit code 2).
+- Each placeholder in a command line is in single quotes. A value cannot add a
+  second command.
+- The plugin no longer prints the line `DONE: prose-authenticity`.
+- The new test `tests/unit/test_agent_grants.py` fails when an agent holds a
+  wide grant.
+
 ## 0.6.0
 
 This version is the port of the plugin to this repository.

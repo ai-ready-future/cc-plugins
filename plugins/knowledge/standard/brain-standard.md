@@ -6,9 +6,9 @@ The general check (`knowledge.py check`) checks each rule that code can check.
 A brain is a plugin that keeps one kind of project knowledge as a graph:
 `product` (PRD and roadmap), `business-domain` (domain), `architecture`
 (decisions), `system-design` (system design), and `knowledge` (the generic
-graph). An agent that can read
-one brain can read every brain. An agent finds facts one step at a time. It
-never loads a full graph.
+graph). An agent that can read one brain can read every brain. The generic
+`knowledge:ask` and `knowledge:ponder` commands use one reader to search local
+graphs and inspect linked pages. They do not load a full graph into the reader.
 
 ## 1. A brain
 
@@ -40,9 +40,9 @@ never loads a full graph.
 
 - The OKF fields come first: `type`, `title`, `description`, `status`,
   `tags`.
-- `description` is one line, and each page must have it. The `ask` judge
-  reads the description before it opens the page. Write it in the words of
-  the brain, and make it specific.
+- `description` is one line, and each page must have it. Local search results
+  include the description so the reader can select relevant evidence. Write it
+  in the words of the brain, and make it specific.
 - `status` has the OKF values only: `draft`, `stable`, `deprecated`. A brain
   keeps its own lifecycle in a different field: `product` uses `state`, and
   `architecture` uses `lifecycle`.
@@ -97,6 +97,10 @@ never loads a full graph.
   A brain with its own config file (`.claude/ddd.json`, `.claude/adr.json`)
   keeps it. When the two differ, the brain config is correct, and the next
   `setup` writes the registry entry again.
+- A local entry can have `"git": false`: git does not keep its folder, so a
+  new clone has no folder until the person runs the setup skill of that brain
+  in it. A missing folder of such an entry is a warning, and the warning gives
+  the steps to fix it (section 9). An entry with no `git` key is kept by git.
 - For a remote graph, the code makes a shallow clone of the default branch
   into a cache outside the project. A private repository needs `gh`
   authentication (`gh auth setup-git`). A remote link that does not resolve
@@ -119,7 +123,7 @@ never loads a full graph.
 - `ask_skill`: the skill that answers from this brain, as `plugin` (for
   example `architecture:ask`) and `skills` (for example `architecture-ask`).
 - `install`: the command that installs the plugin.
-- `save_code`: the save script, relative to the plugin root.
+- `save_code`: the save script, relative to the plugin root: a path that is not absolute and has no empty, `.` or `..` part. `plugin` holds a name of the form a-z, 0-9 and -, with a letter or a digit first. The 2 values are a pair of `BRAINS` in `knowledgelib/probe.py`; a new brain plugin adds its pair there.
 - `id_pattern` and `id_folders`: a regular expression for the file name of a
   page with an ID, and the folders that hold those pages (`.` is the root).
 - `answers`: the kinds of question that the brain answers, as short lines.
@@ -127,6 +131,10 @@ never loads a full graph.
   cannot exist without. `forget` reads it.
 - `fixed_pages`: the names or name patterns of the pages with no ID.
 - `retired_ids`: the IDs that `remove` retired. `new` never gives them again.
+- `cite_folders`: an optional list of folders of `id_folders`. The rule `K-cite`
+  reads the pages of these folders. With no key, a `null` value, or an empty
+  list, the rule is off. A person sets the key by hand. The save code keeps it
+  and never writes it.
 
 Each brain's `setup` writes the brain's router block in `CLAUDE.md` with
 its copy of `claude_md_router.py`.
@@ -135,6 +143,12 @@ its copy of `claude_md_router.py`.
 
 - Each brain has `setup`, `learn`, and `ask`. The plugin form is
   `<brain>:<skill>`.
+- The generic `knowledge:ask` and `knowledge:ponder` readers support local graphs
+  only. Both use `kq.py find` and `kq.py near` with the same search limits.
+  `ponder` asks for fuller context and quotes for unknown or disputed facts.
+  Remote graphs, caller-supplied start nodes, and neighbor filters are unsupported.
+  Neither reader falls back to the shared page-by-page walk API. Other brain
+  callers remain subject to a separate audit.
 - A brain can have more skills. A skill that makes knowledge ends with the
   question "Learn these results?" and calls `learn` on yes.
 - `check` is not a command. The hook of the brain runs the checks, and
@@ -170,7 +184,7 @@ it reports the problem and the reason (section 10).
 
 | Rule | Level | What it checks |
 |---|---|---|
-| `K-registry` | ERROR | The project has `.claude/knowledge.json`, and each local path is a folder. |
+| `K-registry` | ERROR | The project has `.claude/knowledge.json`, and each local path is a folder. A missing folder of an entry with `"git": false` is a WARN. Its text gives the steps to fix it: run the setup skill of that brain in this clone and choose out of git, or change the path of the entry in the registry, then run the check again. |
 | `K-manifest` | WARN, ERROR | WARN when the bundle has no `manifest.md` ("not on the standard yet"). Then no other rule runs on it. ERROR when a manifest field is missing or wrong. |
 | `K-root-index` | ERROR | The root `index.md` exists and its frontmatter holds `okf_version` only. |
 | `K-dir-index` | ERROR | A directory `index.md` has no frontmatter. |
@@ -182,10 +196,11 @@ it reports the problem and the reason (section 10).
 | `K-id` | ERROR | Each page in `id_folders` matches `id_pattern`, or `fixed_pages` names it. |
 | `K-links-block` | ERROR | A page with frontmatter links has a `LINKS` block. |
 | `K-fresh` | ERROR, SKIP | The `regen --check` of the brain finds no stale file. SKIP when the plugin is not found. |
-| `K-link` | ERROR | A `/` link or a link into a local graph resolves. |
+| `K-link` | ERROR, SKIP | A `/` link or a link into a local graph resolves. SKIP when the graph of the link is a local entry with `"git": false` and its folder is absent in this clone. |
 | `K-remote-link` | WARN, SKIP | A link into a remote graph resolves. SKIP when the hook finds no cache. |
 | `K-unknown-graph` | WARN | A `<graph>:/<path>` link names a graph that is in the registry. |
 | `K-size` | WARN | A page has fewer than 100 lines and fewer than 600 words. |
+| `K-cite` | WARN | In a folder of `cite_folders`, each line citation has a commit in its sentence, and each PR or issue state has a date or a commit in its sentence. |
 
 - Each linter has one output contract: one line for each finding,
   `<LEVEL>: <file>:<line> [<rule>] <message>`, with the levels `ERROR`,
@@ -202,13 +217,18 @@ it reports the problem and the reason (section 10).
   root of the `cwd` of the hook input, so a session in a worktree checks that
   worktree. When that root has no bundle of the brain, the hook does nothing. Claude Code runs the hooks of one event in parallel, so one
   hook does the three steps in this order. A hook can skip its steps when no
-  file of its bundle changed, and it can print the `K-size` warnings of the
-  changed files only, with a count of the others.
+  file of its bundle changed, and it can print the `K-size` and `K-cite`
+  warnings of the changed files only, with a count of the others.
 - Code that needs another plugin finds it with its copy of
   `probe-plugin.sh <name> <probe-path>`. The probe tries the sibling folder
   first (`<own root>/../<name>`), and uses it only when its `plugin.json`
   names the plugin. Then it tries the installed places. In a check, a probe
-  miss gives one SKIP line for each rule that needs the other plugin.
+  miss gives one SKIP line for each rule that needs the other plugin. It never
+  tries a folder of the project, because Claude Code installs no plugin there.
+  It refuses a plugin name that is not a-z, 0-9 and - (a letter or a digit
+  first), and a probe path that is absolute or has an empty, `.` or `..` part.
+  A caller runs a save code only when its resolved path is in the resolved
+  plugin root, and the root is an install place.
 - `learn` and `forget` run both checks after each write, through the hidden
   skill `knowledge:checking`. They never report success while a check exits 1.
 
@@ -219,8 +239,9 @@ direct edit: the failed operation, the edit, and the reason. They also write
 an entry for each recommendation to improve the skill or the save code. They
 show the report at the end of the run, with each SKIP line of the checks.
 They offer to open a GitHub issue with the report in
-`ai-advanced-futures/cc-plugins`, and they open it only after a
-yes.
+`ai-advanced-futures/cc-plugins`. After a yes, they show the full issue body
+and ask a second question, which says that the repository is public. They open
+the issue only after a yes to the second question.
 
 ## 11. Forget
 

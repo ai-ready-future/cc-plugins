@@ -1,3 +1,7 @@
+# /// script
+# requires-python = ">=3.11"
+# dependencies = []
+# ///
 """Unit Economics Calculator for SaaS Financial Analysis.
 
 This module provides comprehensive unit economics calculations including:
@@ -20,53 +24,65 @@ import json
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
+from typing import Any, Dict, Optional
 
 if __package__ in (None, ""):  # run by path: uv run "<plugin root>/scripts/<file>.py"
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # its own package, never the cwd
 
-from pydantic import BaseModel, Field, field_validator  # noqa: E402
-
+from scripts.input_check import checked_input, limits, read_json_input  # noqa: E402
 from scripts.utils.enums import MetricHealth  # noqa: E402
+from scripts.utils.exact import Number, as_written, shown  # noqa: E402
 from scripts.utils.magic_number import (
     calculate_magic_number as _canonical_magic_number,  # noqa: E402
 )
 
+# Printed with a Magic Number whose prior-quarter spend was estimated (ADR-005).
+ESTIMATE_NOTE = (
+    "The prior quarter's S&M spend was not given, so the Magic Number cannot be calculated "
+    "reliably. This figure estimates that spend as (sales costs + marketing costs) × 3 / "
+    "period months. Recalculate it with the prior quarter's S&M spend before anyone uses "
+    "it as fact."
+)
 
-def calculate_ltv_safe(arpu: float, gross_margin: float, monthly_churn_rate: float) -> Optional[float]:  # noqa: E501
+
+def calculate_ltv_safe(arpu: Number, gross_margin: Number, monthly_churn_rate: Number) -> Optional[Number]:  # noqa: E501
     """
     Calculate LTV safely, returning None if churn rate is 0.
 
     Formula: ARPU * gross_margin / monthly_churn_rate
     Returns None if monthly_churn_rate == 0 (infinite lifetime is not representable).
+    The result is exact (a Fraction).
     """
     from scripts.utils.calculators import safe_divide
-    monthly_gp = arpu * gross_margin
-    return safe_divide(monthly_gp, monthly_churn_rate)
+    monthly_gp = as_written(arpu) * as_written(gross_margin)
+    return safe_divide(monthly_gp, as_written(monthly_churn_rate))
 
 
-def calculate_cac_safe(total_spend: float, new_customers: int) -> Optional[float]:
+def calculate_cac_safe(total_spend: Number, new_customers: int) -> Optional[Number]:
     """
     Calculate CAC safely, returning None if new_customers is 0.
 
     Formula: total_spend / new_customers
+    The result is exact (a Fraction).
     """
     from scripts.utils.calculators import safe_divide
-    return safe_divide(total_spend, new_customers)
+    return safe_divide(as_written(total_spend), as_written(new_customers))
 
 
-def calculate_cac_payback_safe(cac: float, arpu: float, gross_margin: float) -> Optional[float]:
+def calculate_cac_payback_safe(cac: Number, arpu: Number, gross_margin: Number) -> Optional[Number]:  # noqa: E501
     """
     Calculate CAC payback period in months, returning None if gross margin is 0.
 
     Formula: cac / (arpu * gross_margin)
+    The result is exact (a Fraction).
     """
     from scripts.utils.calculators import safe_divide
-    monthly_gp = arpu * gross_margin
-    return safe_divide(cac, monthly_gp)
+    monthly_gp = as_written(arpu) * as_written(gross_margin)
+    return safe_divide(as_written(cac), monthly_gp)
 
 
-class CACInput(BaseModel):
+@dataclass
+class CACInput:
     """Input data for Customer Acquisition Cost calculation.
 
     Attributes:
@@ -76,21 +92,14 @@ class CACInput(BaseModel):
         period_months: Number of months over which costs were incurred (default: 12)
     """
 
-    sales_costs: float = Field(gt=0, description="Total sales costs in dollars")
-    marketing_costs: float = Field(ge=0, description="Total marketing costs in dollars")
-    new_customers: int = Field(gt=0, description="Number of new customers acquired")
-    period_months: int = Field(default=12, gt=0, le=60, description="Period in months")
-
-    @field_validator("sales_costs", "marketing_costs")
-    @classmethod
-    def validate_costs(cls, v: float) -> float:
-        """Ensure costs are reasonable."""
-        if v > 1_000_000_000:  # $1B sanity check
-            raise ValueError("Cost value seems unreasonably high (>$1B)")
-        return v
+    sales_costs: float = limits(gt=0, le=1_000_000_000)
+    marketing_costs: float = limits(ge=0, le=1_000_000_000)
+    new_customers: int = limits(gt=0)
+    period_months: int = limits(gt=0, le=60, default=12)
 
 
-class LTVInput(BaseModel):
+@dataclass
+class LTVInput:
     """Input data for Lifetime Value calculation.
 
     Attributes:
@@ -99,20 +108,13 @@ class LTVInput(BaseModel):
         churn_rate_percent: Monthly churn rate as a percentage (0-100)
     """
 
-    arpu: float = Field(gt=0, description="Average Revenue Per User per month")
-    gross_margin_percent: float = Field(gt=0, le=100, description="Gross margin percentage")
-    churn_rate_percent: float = Field(gt=0, le=100, description="Monthly churn rate percentage")
-
-    @field_validator("arpu")
-    @classmethod
-    def validate_arpu(cls, v: float) -> float:
-        """Ensure ARPU is reasonable."""
-        if v > 1_000_000:  # $1M per month sanity check
-            raise ValueError("ARPU seems unreasonably high (>$1M/month)")
-        return v
+    arpu: float = limits(gt=0, le=1_000_000)
+    gross_margin_percent: float = limits(gt=0, le=100)
+    churn_rate_percent: float = limits(gt=0, le=100)
 
 
-class CACPaybackInput(BaseModel):
+@dataclass
+class CACPaybackInput:
     """Input data for CAC Payback Period calculation.
 
     Attributes:
@@ -121,12 +123,13 @@ class CACPaybackInput(BaseModel):
         gross_margin_percent: Gross margin as a percentage (0-100)
     """
 
-    cac: float = Field(gt=0, description="Customer Acquisition Cost")
-    arpu: float = Field(gt=0, description="Average Revenue Per User per month")
-    gross_margin_percent: float = Field(gt=0, le=100, description="Gross margin percentage")
+    cac: float = limits(gt=0)
+    arpu: float = limits(gt=0)
+    gross_margin_percent: float = limits(gt=0, le=100)
 
 
-class MagicNumberInput(BaseModel):
+@dataclass
+class MagicNumberInput:
     """Input data for Magic Number calculation.
 
     Attributes:
@@ -134,19 +137,12 @@ class MagicNumberInput(BaseModel):
         prior_quarter_sm_spend: Sales & Marketing spend in the prior quarter (must be > 0)
     """
 
-    quarterly_net_new_arr: float = Field(description="Quarterly net new ARR (can be negative)")
-    prior_quarter_sm_spend: float = Field(gt=0, description="Prior quarter sales & marketing spend")
-
-    @field_validator("prior_quarter_sm_spend")
-    @classmethod
-    def validate_spend(cls, v: float) -> float:
-        """Ensure spend is reasonable."""
-        if v > 1_000_000_000:  # $1B sanity check
-            raise ValueError("Spend seems unreasonably high (>$1B)")
-        return v
+    quarterly_net_new_arr: float
+    prior_quarter_sm_spend: float = limits(gt=0, le=1_000_000_000)
 
 
-class UnitEconomicsInput(BaseModel):
+@dataclass
+class UnitEconomicsInput:
     """Comprehensive input for full unit economics analysis.
 
     Attributes:
@@ -158,23 +154,23 @@ class UnitEconomicsInput(BaseModel):
         churn_rate_percent: Monthly churn rate as a percentage (0-100)
         net_new_arr: Quarterly net new ARR for Magic Number (×4 annualization applied
             internally; pass a quarterly figure, not annual)
+        prior_quarter_sm_spend: S&M spend of the quarter before the quarterly net_new_arr (optional; estimated when absent)
         period_months: Number of months over which metrics were measured (default: 12)
-    """
+    """  # noqa: E501
 
-    sales_costs: float = Field(gt=0, description="Total sales costs")
-    marketing_costs: float = Field(ge=0, description="Total marketing costs")
-    new_customers: int = Field(gt=0, description="Number of new customers")
-    arpu: float = Field(gt=0, description="Average Revenue Per User per month")
-    gross_margin_percent: float = Field(gt=0, le=100, description="Gross margin percentage")
-    churn_rate_percent: float = Field(gt=0, le=100, description="Monthly churn rate percentage")
-    net_new_arr: Optional[float] = Field(
-        default=None,
-        description=(
-            "Quarterly net new ARR for Magic Number "
-            "(the ×4 annualization is applied internally; pass a quarterly figure, not annual)"
-        ),
-    )
-    period_months: int = Field(default=12, gt=0, le=60, description="Period in months")
+    sales_costs: float = limits(gt=0, le=1_000_000_000)
+    marketing_costs: float = limits(ge=0, le=1_000_000_000)
+    new_customers: int = limits(gt=0)
+    arpu: float = limits(gt=0, le=1_000_000)
+    gross_margin_percent: float = limits(gt=0, le=100)
+    churn_rate_percent: float = limits(gt=0, le=100)
+    net_new_arr: Optional[float] = None
+    prior_quarter_sm_spend: Optional[float] = limits(gt=0, le=1_000_000_000, default=None)
+    period_months: int = limits(gt=0, le=60, default=12)
+
+
+# The classes input_check reads, in the order fields.json recorded them.
+INPUT_CLASSES = (CACInput, LTVInput, CACPaybackInput, MagicNumberInput, UnitEconomicsInput)
 
 
 @dataclass
@@ -189,8 +185,8 @@ class CACResult:
         benchmark_notes: Benchmark comparison notes
     """
 
-    cac: float
-    total_acquisition_costs: float
+    cac: Number
+    total_acquisition_costs: Number
     new_customers: int
     health_status: MetricHealth
     benchmark_notes: str
@@ -210,11 +206,11 @@ class LTVResult:
         benchmark_notes: Benchmark comparison notes
     """
 
-    ltv: float
-    arpu: float
-    gross_margin_percent: float
-    churn_rate_percent: float
-    average_customer_lifespan_months: float
+    ltv: Number
+    arpu: Number
+    gross_margin_percent: Number
+    churn_rate_percent: Number
+    average_customer_lifespan_months: Number
     health_status: MetricHealth
     benchmark_notes: str
 
@@ -231,9 +227,9 @@ class LTVCACRatioResult:
         benchmark_notes: Benchmark comparison notes
     """
 
-    ratio: float
-    ltv: float
-    cac: float
+    ratio: Number
+    ltv: Number
+    cac: Number
     health_status: MetricHealth
     benchmark_notes: str
 
@@ -250,9 +246,9 @@ class CACPaybackResult:
         benchmark_notes: Benchmark comparison notes
     """
 
-    payback_months: float
-    cac: float
-    monthly_gross_profit: float
+    payback_months: Number
+    cac: Number
+    monthly_gross_profit: Number
     health_status: MetricHealth
     benchmark_notes: str
 
@@ -267,15 +263,19 @@ class MagicNumberResult:
         prior_quarter_sm_spend: Prior quarter sales & marketing spend
         efficiency_interpretation: Interpretation of efficiency
         health_status: Health assessment
-        benchmark_notes: Benchmark comparison notes
+        benchmark_notes: Benchmark comparison notes, or None for an estimate
+        is_estimate: True when the prior quarter's spend was estimated, not given
+        estimate_note: ESTIMATE_NOTE for an estimate, else None
     """
 
-    magic_number: float
-    quarterly_net_new_arr: float
-    prior_quarter_sm_spend: float
+    magic_number: Number
+    quarterly_net_new_arr: Number
+    prior_quarter_sm_spend: Number
     efficiency_interpretation: str
     health_status: MetricHealth
-    benchmark_notes: str
+    benchmark_notes: Optional[str]
+    is_estimate: bool = False
+    estimate_note: Optional[str] = None
 
 
 @dataclass
@@ -318,17 +318,19 @@ def calculate_cac(data: CACInput) -> CACResult:
         CACResult with calculated CAC and health assessment
 
     Example:
-        >>> input_data = CACInput(
+        >>> from scripts.input_check import build
+        >>> input_data = build(
+        ...     CACInput,
         ...     sales_costs=500000,
         ...     marketing_costs=300000,
         ...     new_customers=100
         ... )
         >>> result = calculate_cac(input_data)
-        >>> print(f"CAC: ${result.cac:,.2f}")
+        >>> print(f"CAC: ${shown(result.cac, 2):,.2f}")
         CAC: $8,000.00
     """
-    total_costs = data.sales_costs + data.marketing_costs
-    cac = total_costs / data.new_customers
+    total_costs = as_written(data.sales_costs) + as_written(data.marketing_costs)
+    cac = total_costs / as_written(data.new_customers)
 
     # Assess health based on general benchmarks
     # Note: Real assessment should consider ACV and business model
@@ -374,19 +376,24 @@ def calculate_ltv(data: LTVInput) -> LTVResult:
         LTVResult with calculated LTV and health assessment
 
     Example:
-        >>> input_data = LTVInput(
+        >>> from scripts.input_check import build
+        >>> input_data = build(
+        ...     LTVInput,
         ...     arpu=100,
         ...     gross_margin_percent=80,
         ...     churn_rate_percent=2
         ... )
         >>> result = calculate_ltv(input_data)
-        >>> print(f"LTV: ${result.ltv:,.2f}")
+        >>> print(f"LTV: ${shown(result.ltv, 2):,.2f}")
         LTV: $4,000.00
     """
-    gross_margin_decimal = data.gross_margin_percent / 100
-    churn_rate_decimal = data.churn_rate_percent / 100
+    arpu = as_written(data.arpu)
+    gross_margin_percent = as_written(data.gross_margin_percent)
+    churn_rate_percent = as_written(data.churn_rate_percent)
+    gross_margin_decimal = gross_margin_percent / 100
+    churn_rate_decimal = churn_rate_percent / 100
 
-    ltv = data.arpu * gross_margin_decimal / churn_rate_decimal
+    ltv = arpu * gross_margin_decimal / churn_rate_decimal
 
     # Calculate average customer lifespan in months
     average_lifespan = 1 / churn_rate_decimal
@@ -407,16 +414,16 @@ def calculate_ltv(data: LTVInput) -> LTVResult:
 
     return LTVResult(
         ltv=ltv,
-        arpu=data.arpu,
-        gross_margin_percent=data.gross_margin_percent,
-        churn_rate_percent=data.churn_rate_percent,
+        arpu=arpu,
+        gross_margin_percent=gross_margin_percent,
+        churn_rate_percent=churn_rate_percent,
         average_customer_lifespan_months=average_lifespan,
         health_status=health,
         benchmark_notes=notes,
     )
 
 
-def calculate_ltv_cac_ratio(ltv: float, cac: float) -> LTVCACRatioResult:
+def calculate_ltv_cac_ratio(ltv: Number, cac: Number) -> LTVCACRatioResult:
     """Calculate LTV:CAC Ratio.
 
     Formula: LTV:CAC Ratio = LTV / CAC
@@ -439,9 +446,11 @@ def calculate_ltv_cac_ratio(ltv: float, cac: float) -> LTVCACRatioResult:
 
     Example:
         >>> result = calculate_ltv_cac_ratio(ltv=4000, cac=1000)
-        >>> print(f"LTV:CAC Ratio: {result.ratio:.2f}:1")
+        >>> print(f"LTV:CAC Ratio: {shown(result.ratio, 2):.2f}:1")
         LTV:CAC Ratio: 4.00:1
     """
+    ltv = as_written(ltv)
+    cac = as_written(cac)
     if cac <= 0:
         raise ValueError("CAC must be positive")
 
@@ -491,19 +500,22 @@ def calculate_cac_payback(data: CACPaybackInput) -> CACPaybackResult:
         CACPaybackResult with payback period and health assessment
 
     Example:
-        >>> input_data = CACPaybackInput(
+        >>> from scripts.input_check import build
+        >>> input_data = build(
+        ...     CACPaybackInput,
         ...     cac=1000,
         ...     arpu=100,
         ...     gross_margin_percent=80
         ... )
         >>> result = calculate_cac_payback(input_data)
-        >>> print(f"Payback: {result.payback_months:.1f} months")
+        >>> print(f"Payback: {shown(result.payback_months, 1):.1f} months")
         Payback: 12.5 months
     """
-    gross_margin_decimal = data.gross_margin_percent / 100
-    monthly_gross_profit = data.arpu * gross_margin_decimal
+    cac = as_written(data.cac)
+    gross_margin_decimal = as_written(data.gross_margin_percent) / 100
+    monthly_gross_profit = as_written(data.arpu) * gross_margin_decimal
 
-    payback_months = data.cac / monthly_gross_profit
+    payback_months = cac / monthly_gross_profit
 
     # Assess health based on industry benchmarks
     if payback_months < 6:
@@ -521,7 +533,7 @@ def calculate_cac_payback(data: CACPaybackInput) -> CACPaybackResult:
 
     return CACPaybackResult(
         payback_months=payback_months,
-        cac=data.cac,
+        cac=cac,
         monthly_gross_profit=monthly_gross_profit,
         health_status=health,
         benchmark_notes=notes,
@@ -543,26 +555,31 @@ def calculate_magic_number(data: MagicNumberInput) -> MagicNumberResult:
         MagicNumberResult with Magic Number and efficiency assessment
 
     Example:
-        >>> input_data = MagicNumberInput(
+        >>> from scripts.input_check import build
+        >>> input_data = build(
+        ...     MagicNumberInput,
         ...     quarterly_net_new_arr=1000000,
         ...     prior_quarter_sm_spend=800000,
         ... )
         >>> result = calculate_magic_number(input_data)
-        >>> print(f"Magic Number: {result.magic_number:.2f}")
+        >>> print(f"Magic Number: {shown(result.magic_number, 2):.2f}")
         Magic Number: 5.00
     """
-    outcome = _canonical_magic_number(
-        data.quarterly_net_new_arr,
-        data.prior_quarter_sm_spend,
-    )
+    return _magic_number_result(data.quarterly_net_new_arr, data.prior_quarter_sm_spend)
+
+
+def _magic_number_result(quarterly_net_new_arr: Number,
+                         prior_quarter_sm_spend: Number) -> MagicNumberResult:
+    """The MagicNumberResult for a spend above zero: a checked float, or an exact estimate."""
+    outcome = _canonical_magic_number(quarterly_net_new_arr, prior_quarter_sm_spend)
     assert outcome.magic_number is not None, (
         "prior_quarter_sm_spend gt=0 guarantees a non-None magic number"
     )
     return MagicNumberResult(
         magic_number=outcome.magic_number,
-        quarterly_net_new_arr=data.quarterly_net_new_arr,
-        prior_quarter_sm_spend=data.prior_quarter_sm_spend,
-        efficiency_interpretation=f"Magic Number: {outcome.magic_number:.2f}",
+        quarterly_net_new_arr=as_written(quarterly_net_new_arr),
+        prior_quarter_sm_spend=as_written(prior_quarter_sm_spend),
+        efficiency_interpretation=f"Magic Number: {shown(outcome.magic_number, 2):.2f}",
         health_status=outcome.health,
         benchmark_notes=outcome.interpretation,
     )
@@ -585,7 +602,9 @@ def calculate_unit_economics(data: UnitEconomicsInput) -> UnitEconomicsResult:
         UnitEconomicsResult with all metrics and recommendations
 
     Example:
-        >>> input_data = UnitEconomicsInput(
+        >>> from scripts.input_check import build
+        >>> input_data = build(
+        ...     UnitEconomicsInput,
         ...     sales_costs=500000,
         ...     marketing_costs=300000,
         ...     new_customers=100,
@@ -625,16 +644,26 @@ def calculate_unit_economics(data: UnitEconomicsInput) -> UnitEconomicsResult:
     )
     payback_result = calculate_cac_payback(payback_input)
 
-    # Calculate Magic Number if data provided (LOCK-POINT B: the holistic
-    # UnitEconomicsInput carries no time series, so prior_quarter_sm_spend is
-    # approximated from current-period S&M cost components — see ADR-005).
+    # Calculate Magic Number if data provided. LOCK-POINT B: the spend is one quarter's
+    # S&M spend, prior_quarter_sm_spend when given. Otherwise it is estimated, exactly,
+    # as (sales_costs + marketing_costs) × 3 / period_months, and the result is labelled
+    # an estimate. The estimate is a Fraction, so it goes to _magic_number_result
+    # directly, never through MagicNumberInput (whose float field is the checked input)
+    # or check(): the given spend's limits do not apply to it. It can exceed
+    # 1,000,000,000, and the inputs it comes from are already limited.
     magic_number_result = None
     if data.net_new_arr is not None:
-        magic_input = MagicNumberInput(
-            quarterly_net_new_arr=data.net_new_arr,
-            prior_quarter_sm_spend=data.sales_costs + data.marketing_costs,
-        )
-        magic_number_result = calculate_magic_number(magic_input)
+        is_estimate = data.prior_quarter_sm_spend is None
+        if is_estimate:
+            pm = as_written(data.period_months)
+            spend = (as_written(data.sales_costs) + as_written(data.marketing_costs)) * 3 / pm
+        else:
+            spend = data.prior_quarter_sm_spend
+        magic_number_result = _magic_number_result(data.net_new_arr, spend)
+        if is_estimate:  # an estimate prints no Notes sentence (ADR-005)
+            magic_number_result.is_estimate = True
+            magic_number_result.estimate_note = ESTIMATE_NOTE
+            magic_number_result.benchmark_notes = None
 
     # Determine overall health (most conservative assessment)
     health_values = [
@@ -644,7 +673,8 @@ def calculate_unit_economics(data: UnitEconomicsInput) -> UnitEconomicsResult:
         payback_result.health_status,
     ]
 
-    if magic_number_result:
+    # An estimated Magic Number is not used as fact: it stays out of overall health.
+    if magic_number_result and not magic_number_result.is_estimate:
         health_values.append(magic_number_result.health_status)
 
     # Overall health is the worst of all metrics
@@ -701,61 +731,66 @@ def _generate_recommendations(
     # CAC recommendations
     if cac_result.health_status in [MetricHealth.WARNING, MetricHealth.CRITICAL]:
         recommendations.append(
-            f"High CAC (${cac_result.cac:,.2f}): Optimize acquisition channels, improve conversion rates, "  # noqa: E501
+            f"High CAC (${shown(cac_result.cac, 2):,.2f}): Optimize acquisition channels, improve conversion rates, "  # noqa: E501
             "or focus on organic/referral growth."
         )
 
     # LTV recommendations
     if ltv_result.health_status in [MetricHealth.WARNING, MetricHealth.CRITICAL]:
         recommendations.append(
-            f"Low LTV (${ltv_result.ltv:,.2f}): Reduce churn through better onboarding, increase ARPU via "  # noqa: E501
+            f"Low LTV (${shown(ltv_result.ltv, 2):,.2f}): Reduce churn through better onboarding, increase ARPU via "  # noqa: E501
             "upsells/cross-sells, or improve product value."
         )
 
     # LTV:CAC recommendations
     if ltv_cac_result.health_status == MetricHealth.CRITICAL:
         recommendations.append(
-            f"Critical LTV:CAC ratio ({ltv_cac_result.ratio:.2f}:1): Urgently need to reduce CAC or increase LTV. "  # noqa: E501
+            f"Critical LTV:CAC ratio ({shown(ltv_cac_result.ratio, 2):.2f}:1): Urgently need to reduce CAC or increase LTV. "  # noqa: E501
             "Current unit economics are not sustainable."
         )
     elif ltv_cac_result.health_status == MetricHealth.WARNING:
         if ltv_cac_result.ratio > 8:
             recommendations.append(
-                f"Very high LTV:CAC ratio ({ltv_cac_result.ratio:.2f}:1): Consider increasing sales/marketing "  # noqa: E501
+                f"Very high LTV:CAC ratio ({shown(ltv_cac_result.ratio, 2):.2f}:1): Consider increasing sales/marketing "  # noqa: E501
                 "investment to accelerate growth while maintaining healthy economics."
             )
         else:
             recommendations.append(
-                f"Suboptimal LTV:CAC ratio ({ltv_cac_result.ratio:.2f}:1): Target 3:1 or better. "
+                f"Suboptimal LTV:CAC ratio ({shown(ltv_cac_result.ratio, 2):.2f}:1): Target 3:1 or better. "  # noqa: E501
                 "Balance CAC reduction with LTV improvement initiatives."
             )
 
     # Payback recommendations
     if payback_result.health_status in [MetricHealth.WARNING, MetricHealth.CRITICAL]:
         recommendations.append(
-            f"Long CAC payback ({payback_result.payback_months:.1f} months): Target <12 months. "
+            f"Long CAC payback ({shown(payback_result.payback_months, 1):.1f} months): Target <12 months. "  # noqa: E501
             "Consider annual contracts, upfront payment discounts, or increase pricing."
         )
 
-    # Magic Number recommendations
+    # Magic Number recommendations. An estimate asks for the quarter's spend instead.
     if magic_number_result:
-        if magic_number_result.health_status in [MetricHealth.WARNING, MetricHealth.CRITICAL]:
+        if magic_number_result.is_estimate:
             recommendations.append(
-                f"Low Magic Number ({magic_number_result.magic_number:.2f}): Sales/marketing efficiency needs "  # noqa: E501
+                "Recalculate the Magic Number with the prior quarter's S&M spend: "
+                f"{shown(magic_number_result.magic_number, 2):.2f} is an estimate."
+            )
+        elif magic_number_result.health_status in [MetricHealth.WARNING, MetricHealth.CRITICAL]:
+            recommendations.append(
+                f"Low Magic Number ({shown(magic_number_result.magic_number, 2):.2f}): Sales/marketing efficiency needs "  # noqa: E501
                 "improvement. Optimize go-to-market strategy, improve sales productivity, or refine ICP."  # noqa: E501
             )
 
     # Churn-specific recommendations
     if ltv_result.churn_rate_percent > 5:
         recommendations.append(
-            f"High monthly churn ({ltv_result.churn_rate_percent:.1f}%): Target <2-3% for B2B SaaS. "  # noqa: E501
+            f"High monthly churn ({shown(ltv_result.churn_rate_percent, 1):.1f}%): Target <2-3% for B2B SaaS. "  # noqa: E501
             "Focus on product-market fit, customer success, and user onboarding."
         )
 
     # Gross margin recommendations
     if ltv_result.gross_margin_percent < 70:
         recommendations.append(
-            f"Low gross margin ({ltv_result.gross_margin_percent:.1f}%): Target >80% for SaaS. "
+            f"Low gross margin ({shown(ltv_result.gross_margin_percent, 1):.1f}%): Target >80% for SaaS. "  # noqa: E501
             "Optimize infrastructure costs, improve operational efficiency, or increase pricing."
         )
 
@@ -782,30 +817,30 @@ def format_result_as_json(result: UnitEconomicsResult) -> str:
     """
     data = {
         "cac": {
-            "value": round(result.cac_result.cac, 2),
-            "total_acquisition_costs": round(result.cac_result.total_acquisition_costs, 2),
+            "value": float(shown(result.cac_result.cac, 2)),
+            "total_acquisition_costs": float(shown(result.cac_result.total_acquisition_costs, 2)),
             "new_customers": result.cac_result.new_customers,
             "health_status": result.cac_result.health_status.value,
             "benchmark_notes": result.cac_result.benchmark_notes,
         },
         "ltv": {
-            "value": round(result.ltv_result.ltv, 2),
-            "arpu": round(result.ltv_result.arpu, 2),
-            "gross_margin_percent": round(result.ltv_result.gross_margin_percent, 2),
-            "churn_rate_percent": round(result.ltv_result.churn_rate_percent, 2),
-            "average_customer_lifespan_months": round(result.ltv_result.average_customer_lifespan_months, 1),  # noqa: E501
+            "value": float(shown(result.ltv_result.ltv, 2)),
+            "arpu": float(shown(result.ltv_result.arpu, 2)),
+            "gross_margin_percent": float(shown(result.ltv_result.gross_margin_percent, 2)),
+            "churn_rate_percent": float(shown(result.ltv_result.churn_rate_percent, 2)),
+            "average_customer_lifespan_months": float(shown(result.ltv_result.average_customer_lifespan_months, 1)),  # noqa: E501
             "health_status": result.ltv_result.health_status.value,
             "benchmark_notes": result.ltv_result.benchmark_notes,
         },
         "ltv_cac_ratio": {
-            "ratio": round(result.ltv_cac_ratio_result.ratio, 2),
-            "formatted": f"{result.ltv_cac_ratio_result.ratio:.2f}:1",
+            "ratio": float(shown(result.ltv_cac_ratio_result.ratio, 2)),
+            "formatted": f"{shown(result.ltv_cac_ratio_result.ratio, 2):.2f}:1",
             "health_status": result.ltv_cac_ratio_result.health_status.value,
             "benchmark_notes": result.ltv_cac_ratio_result.benchmark_notes,
         },
         "cac_payback": {
-            "payback_months": round(result.payback_result.payback_months, 1),
-            "monthly_gross_profit": round(result.payback_result.monthly_gross_profit, 2),
+            "payback_months": float(shown(result.payback_result.payback_months, 1)),
+            "monthly_gross_profit": float(shown(result.payback_result.monthly_gross_profit, 2)),
             "health_status": result.payback_result.health_status.value,
             "benchmark_notes": result.payback_result.benchmark_notes,
         },
@@ -815,12 +850,14 @@ def format_result_as_json(result: UnitEconomicsResult) -> str:
 
     if result.magic_number_result:
         data["magic_number"] = {
-            "value": round(result.magic_number_result.magic_number, 2),
-            "quarterly_net_new_arr": round(result.magic_number_result.quarterly_net_new_arr, 2),
-            "prior_quarter_sm_spend": round(result.magic_number_result.prior_quarter_sm_spend, 2),
+            "value": float(shown(result.magic_number_result.magic_number, 2)),
+            "quarterly_net_new_arr": float(shown(result.magic_number_result.quarterly_net_new_arr, 2)),  # noqa: E501
+            "prior_quarter_sm_spend": float(shown(result.magic_number_result.prior_quarter_sm_spend, 2)),  # noqa: E501
             "efficiency_interpretation": result.magic_number_result.efficiency_interpretation,
             "health_status": result.magic_number_result.health_status.value,
             "benchmark_notes": result.magic_number_result.benchmark_notes,
+            "is_estimate": result.magic_number_result.is_estimate,
+            "estimate_note": result.magic_number_result.estimate_note,
         }
 
     return json.dumps(data, indent=2)
@@ -841,45 +878,51 @@ def format_result_as_markdown(result: UnitEconomicsResult) -> str:
         f"**Overall Health:** {result.overall_health.value.upper()}",
         "",
         "## Customer Acquisition Cost (CAC)",
-        f"- **CAC:** ${result.cac_result.cac:,.2f}",
-        f"- **Total Acquisition Costs:** ${result.cac_result.total_acquisition_costs:,.2f}",
+        f"- **CAC:** ${shown(result.cac_result.cac, 2):,.2f}",
+        f"- **Total Acquisition Costs:** ${shown(result.cac_result.total_acquisition_costs, 2):,.2f}",  # noqa: E501
         f"- **New Customers:** {result.cac_result.new_customers:,}",
         f"- **Health:** {result.cac_result.health_status.value}",
         f"- **Notes:** {result.cac_result.benchmark_notes}",
         "",
         "## Lifetime Value (LTV)",
-        f"- **LTV:** ${result.ltv_result.ltv:,.2f}",
-        f"- **ARPU:** ${result.ltv_result.arpu:,.2f}/month",
-        f"- **Gross Margin:** {result.ltv_result.gross_margin_percent:.1f}%",
-        f"- **Monthly Churn:** {result.ltv_result.churn_rate_percent:.2f}%",
-        f"- **Average Customer Lifespan:** {result.ltv_result.average_customer_lifespan_months:.1f} months",  # noqa: E501
+        f"- **LTV:** ${shown(result.ltv_result.ltv, 2):,.2f}",
+        f"- **ARPU:** ${shown(result.ltv_result.arpu, 2):,.2f}/month",
+        f"- **Gross Margin:** {shown(result.ltv_result.gross_margin_percent, 1):.1f}%",
+        f"- **Monthly Churn:** {shown(result.ltv_result.churn_rate_percent, 2):.2f}%",
+        f"- **Average Customer Lifespan:** {shown(result.ltv_result.average_customer_lifespan_months, 1):.1f} months",  # noqa: E501
         f"- **Health:** {result.ltv_result.health_status.value}",
         f"- **Notes:** {result.ltv_result.benchmark_notes}",
         "",
         "## LTV:CAC Ratio",
-        f"- **Ratio:** {result.ltv_cac_ratio_result.ratio:.2f}:1",
+        f"- **Ratio:** {shown(result.ltv_cac_ratio_result.ratio, 2):.2f}:1",
         f"- **Health:** {result.ltv_cac_ratio_result.health_status.value}",
         f"- **Notes:** {result.ltv_cac_ratio_result.benchmark_notes}",
         "",
         "## CAC Payback Period",
-        f"- **Payback:** {result.payback_result.payback_months:.1f} months",
-        f"- **Monthly Gross Profit:** ${result.payback_result.monthly_gross_profit:,.2f}",
+        f"- **Payback:** {shown(result.payback_result.payback_months, 1):.1f} months",
+        f"- **Monthly Gross Profit:** ${shown(result.payback_result.monthly_gross_profit, 2):,.2f}",
         f"- **Health:** {result.payback_result.health_status.value}",
         f"- **Notes:** {result.payback_result.benchmark_notes}",
         "",
     ]
 
-    if result.magic_number_result:
+    mn = result.magic_number_result
+    if mn:
+        value_label = " (estimate)" if mn.is_estimate else ""
+        spend_label = " (estimated from the period's spend)" if mn.is_estimate else ""
         lines.extend([
             "## Magic Number (Sales Efficiency)",
-            f"- **Magic Number:** {result.magic_number_result.magic_number:.2f}",
-            f"- **Quarterly Net New ARR:** ${result.magic_number_result.quarterly_net_new_arr:,.2f}",  # noqa: E501
-            f"- **Prior Quarter S&M Spend:** ${result.magic_number_result.prior_quarter_sm_spend:,.2f}",  # noqa: E501
-            f"- **Interpretation:** {result.magic_number_result.efficiency_interpretation}",
-            f"- **Health:** {result.magic_number_result.health_status.value}",
-            f"- **Notes:** {result.magic_number_result.benchmark_notes}",
-            "",
+            f"- **Magic Number:** {shown(mn.magic_number, 2):.2f}{value_label}",
+            f"- **Quarterly Net New ARR:** ${shown(mn.quarterly_net_new_arr, 2):,.2f}",
+            f"- **Prior Quarter S&M Spend:** ${shown(mn.prior_quarter_sm_spend, 2):,.2f}{spend_label}",  # noqa: E501
+            f"- **Interpretation:** {mn.efficiency_interpretation}",
+            f"- **Health:** {mn.health_status.value}",
         ])
+        if mn.benchmark_notes is not None:
+            lines.append(f"- **Notes:** {mn.benchmark_notes}")
+        if mn.is_estimate:
+            lines.append(f"- **Estimate:** {mn.estimate_note}")
+        lines.append("")
 
     lines.extend([
         "## Recommendations",
@@ -895,8 +938,8 @@ def format_result_as_markdown(result: UnitEconomicsResult) -> str:
 def main() -> None:
     """CLI entry point for unit economics calculator.
 
-    Reads input from stdin (JSON) or prompts interactively,
-    calculates unit economics, and outputs results.
+    Reads JSON input from `--input <file>`, else from stdin, else asks
+    for each value with interactive prompts. Prints the report.
     """
     import argparse
 
@@ -913,6 +956,7 @@ Examples:
 
   # JSON file input
   python unit_economics.py < input.json
+  python unit_economics.py --input input.json
 
   # Output formats
   python unit_economics.py --format json
@@ -927,20 +971,18 @@ Examples:
         help="Output format (default: markdown)",
     )
 
+    parser.add_argument(
+        "--input",
+        type=Path,
+        help="Read the JSON input from this file instead of stdin",
+    )
+
     args = parser.parse_args()
 
-    # Check if input is from stdin
-    if not sys.stdin.isatty():
-        # Read JSON from stdin
-        try:
-            input_data = json.load(sys.stdin)
-            data = UnitEconomicsInput(**input_data)
-        except json.JSONDecodeError as e:
-            print(f"Error: Invalid JSON input: {e}", file=sys.stderr)
-            sys.exit(1)
-        except Exception as e:
-            print(f"Error: Invalid input data: {e}", file=sys.stderr)
-            sys.exit(1)
+    # Check if input is from a file or stdin
+    if args.input is not None or not sys.stdin.isatty():
+        # Read JSON from the file, else from stdin
+        data = checked_input(UnitEconomicsInput, read_json_input(args.input))
     else:
         # Interactive mode
         print("Unit Economics Calculator")
@@ -948,35 +990,43 @@ Examples:
         print()
 
         try:
-            sales_costs = float(input("Sales costs ($): "))
-            marketing_costs = float(input("Marketing costs ($): "))
-            new_customers = int(input("Number of new customers: "))
-            arpu = float(input("Average Revenue Per User per month ($): "))
-            gross_margin_percent = float(input("Gross margin (%): "))
-            churn_rate_percent = float(input("Monthly churn rate (%): "))
+            answers: Dict[str, Any] = {
+                "sales_costs": float(input("Sales costs ($): ")),
+                "marketing_costs": float(input("Marketing costs ($): ")),
+                "new_customers": int(input("Number of new customers: ")),
+                "arpu": float(input("Average Revenue Per User per month ($): ")),
+                "gross_margin_percent": float(input("Gross margin (%): ")),
+                "churn_rate_percent": float(input("Monthly churn rate (%): ")),
+            }
 
-            net_new_arr_input = input("Net new ARR ($ or press Enter to skip): ").strip()
-            net_new_arr = float(net_new_arr_input) if net_new_arr_input else None
+            net_new_arr_input = input("Quarterly net new ARR ($ or press Enter to skip): ").strip()
+            if net_new_arr_input:
+                answers["net_new_arr"] = float(net_new_arr_input)
+                spend_input = input(
+                    "Sales & Marketing spend in the prior quarter "
+                    "($ or press Enter to estimate it): "
+                ).strip()
+                if spend_input:
+                    answers["prior_quarter_sm_spend"] = float(spend_input)
+                else:
+                    print(
+                        "Without the prior quarter's S&M spend the Magic Number cannot be "
+                        "calculated reliably; it will be estimated from the period's spend "
+                        "and marked as an estimate."
+                    )
 
             period_months_input = input("Period in months (default 12): ").strip()
-            period_months = int(period_months_input) if period_months_input else 12
+            if period_months_input:
+                answers["period_months"] = int(period_months_input)
 
-            data = UnitEconomicsInput(
-                sales_costs=sales_costs,
-                marketing_costs=marketing_costs,
-                new_customers=new_customers,
-                arpu=arpu,
-                gross_margin_percent=gross_margin_percent,
-                churn_rate_percent=churn_rate_percent,
-                net_new_arr=net_new_arr,
-                period_months=period_months,
-            )
         except KeyboardInterrupt:
             print("\n\nCancelled by user.")
             sys.exit(0)
         except Exception as e:
             print(f"\nError: {e}", file=sys.stderr)
             sys.exit(1)
+
+        data = checked_input(UnitEconomicsInput, answers)
 
     # Calculate unit economics
     try:

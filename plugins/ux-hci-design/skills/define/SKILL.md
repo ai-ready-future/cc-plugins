@@ -1,6 +1,6 @@
 ---
 name: define
-description: Use in the define phase of Design Thinking, after the research. Holds the method that turns research findings into personas, journey maps and mental models. The agent ux-artifact-generator reads it.
+description: Use in the define phase of Design Thinking, after the research. Holds the method that turns research findings into personas, journey maps and mental models. The helper skill ux-artifact-generator reads it.
 ---
 
 # DEFINE Phase Skill
@@ -23,7 +23,7 @@ These foundational approaches inform how we synthesize research into personas an
 ### 1. Data Aggregation
 
 Collect all inputs:
-- research_findings.json from EMPATHIZE phase
+- the research findings of the `inputs` list, from the EMPATHIZE phase
 - JTBD opportunity data (if available)
 - PRD requirements (if available)
 - Existing analytics/metrics
@@ -402,7 +402,7 @@ DEFINE phase outputs enable:
 
 ---
 
-**Previous Phase**: EMPATHIZE (research_findings.json)
+**Previous Phase**: EMPATHIZE (the research findings of the `inputs` list)
 **Next Phase**: IDEATE (design concepts)
-**Agent**: ux-artifact-generator
+**Helper skill**: ux-artifact-generator
 **Outputs**: personas.json, journey_maps.json, mental_models.mmd

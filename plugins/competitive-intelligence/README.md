@@ -1,6 +1,58 @@
 # competitive-intelligence
 
-This plugin maps the competitors of a market, gathers public facts about them, and analyzes a competitor through six lenses. It writes a SWOT, recommendations, and structured JSON files that other plugins read.
+This plugin maps the competitors of a market, gathers public facts about them, and analyzes a competitor through six lenses. It writes a SWOT, recommendations, and the pages of a graph that other plugins read.
+
+`ask` requires knowledge 2.0.0 or later. A single known read query, including
+`regen --check`, leaves the brain hook without regeneration or checks. Writes
+retain regeneration and both checks. Compound commands retain the write-check path.
+
+## Changes in v1.12.0
+
+`ask` uses the shared evidence reader first for normal questions. It requires knowledge 2.0.0 or later. Exact domain checks remain available.
+
+
+## Earlier changes in v1.11.9
+
+- After an `ingest` that exits 1, the 7 skills that ingest (`competitive-intelligence`, `discover`, `analyze`, `monitor`, `respond`, `validate` and `vendor-archetype-classify`) tell the model not to write or change a file in `.competitive-intelligence/` or in the graph, and not to run the `ingest` again in that turn, so that the graph holds only data that a step of the skill made. The full run `competitive-intelligence` still shows its completion summary (step 7). Before, a model could change the files between the calls and run the ingest again, and a live run left a file in the graph that no step of the skill made (STORY-344).
+
+## What Was New in v1.11.8
+
+- The ingest of an `analyze` run attaches the `technology-disruption` lens to the competitor of `analysis-<competitor>.json` (by `competitor_id` or `competitor`, as `h_analysis` finds it) when the run has no other competitor. 2 competitors in the analysis files stop the ingest with 1 line that names the files, and no page is written. Before, the first ingest of an `analyze` run that wrote `technology-disruption.json` stopped with "the run has no competitor to attach the lens to" (STORY-284).
+
+## What Was New in v1.11.7
+
+- The skill `vendor-archetype-classify` starts its agent in the foreground with `run_in_background: false`, and says so in a line at the top. Before, the agent could start in the background and return in a new turn that did not have the `allowed-tools` of the skill, and the emitter was refused (STORY-312).
+
+## What Was New in v1.11.6
+
+- Each skill that names a file of its own folder reads it in a headless run: `competitive-intelligence` reads `reference/run-rules.md`, and `vendor-archetype-classify` reads `reference/archetype-reference-card.md` when the person asks what a signal or an archetype means, or asks for the anchor vendors of an archetype. The skill text names the file as `${CLAUDE_SKILL_DIR}/reference/<file>`, and `allowed-tools` has a `Read` rule for that 1 file. Before, a run with `claude -p` in the default mode refused the `Read`, and the skill went on with no file (STORY-289).
+
+## What Was New in v1.11.5
+
+- Each skill names each script that it runs in its Bash grant (`scripts/<file> *`). Before, the grant `scripts/*` also permitted `uv run` of a file outside the scripts folder through a path with `..`, also a file of the project (STORY-283).
+
+## What Was New in v1.11.4
+
+- The ingest makes a Gap page for each item of `gaps.json`, in the list `gaps` and in a list for each level (`critical`, `important`, `nice_to_have`). A gap links the competitor that it names by `competitor_id`, or by `competitor` (an id or a name). A gap of more than 1 competitor links none. `intelligence-gatherer` names the shape of `gaps.json` (STORY-220).
+
+## What Was New in v1.11.3
+
+- `set` and `new --set` keep a date or a time as the text that you give, at each depth of a list or a map. Before, a value such as `2026-11-06T22:21:48Z` became a date object, and the save refused the page (STORY-275).
+
+## What Was New in v1.11.2
+
+- Each optional web or MCP grant in `caller-grants.json` and in the README now has a warning: give the grant only in a session whose input you trust, because it lets the run send data of the case out of the session (STORY-277).
+
+## What Was New in v1.11.1
+
+- `probe-plugin.sh` finds another plugin in the Claude config folder: `$CLAUDE_CONFIG_DIR` when it is set, else `~/.claude`. Before, a session with the variable set found no install of another plugin, and the step that needed it gave no result and no error (STORY-281).
+
+## What Was New in v1.11.0
+
+- The graph in `docs/competitive-intelligence/` is the only output of a run. After `ingest`, no content file of the run stays beside the graph: `READER_FILES` in `scripts/cilib/ingest.py` is empty, and the `results/` folder is not written.
+- The result file is `result.json` in the session folder, a state file of the run: `ingest` reads it, and it stays.
+- A halt with no session folder of its own writes its result file in `.competitive-intelligence/`. After a clean `ingest --result <that file>`, the file is not in the folder, because the Run page holds its values.
+- The plugin does not read or remove the files of an earlier version (the `results/` folder and the kept content files). A person can delete them.
 
 ## What the plugin does
 
@@ -10,7 +62,7 @@ This plugin maps the competitors of a market, gathers public facts about them, a
 - It gives each finding a confidence level, and it checks each finding against more than one source.
 - It has two analysis modes: strategic planning (honest about weaknesses) and sales enablement (framed for customers).
 - It classifies the pricing of a vendor into one of five archetypes.
-- Its output is JSON files and Python scripts that other plugins and tools can read.
+- Its output is the graph in `docs/competitive-intelligence/`, and the Python scripts that you choose in the full run. Other plugins read the graph.
 
 ## Install
 
@@ -110,7 +162,7 @@ The plugin writes into `.competitive-intelligence/` under the git root of your p
 - **Session folder.** `.competitive-intelligence/<session>/` holds one run. The name is the `run_id` of a coach run, or the start time of your run. It holds `session.json`, `context-config.json`, `competitive-ecosystem.json`, `intelligence-data.json`, a summary file for each phase, the lens analysis files, and the deliverables.
 - **Analysis files.** `jtbd-analysis.json`, `forces-analysis.json`, `value-analysis.json`, `strategic-analysis.json`, `technology-disruption.json`, `loss-churn-analysis.json`, `swot-analysis.json`, and `recommendations.json`.
 - **Deliverables.** JSON outputs, Python scripts, an executive summary, a battle card, and a full report. You choose them in the full run. The plugin does not run the scripts that it writes.
-- **Result files.** `discover` and `analyze` write one result file (`plugin-result/1`) to `.competitive-intelligence/results/` at the end of each run. A partial run and a halted run also write one. The file says which findings the research found and which findings the model inferred.
+- **Result files.** `discover` and `analyze` write one result file (`plugin-result/1`) as `result.json` in the session folder at the end of each run. A partial run and a halted run also write one. The file says which findings the research found and which findings the model inferred.
 - **The graph.** At the end of a run, the skill runs `ingest`, and the files of the run become pages in `docs/competitive-intelligence/` (see "The graph"). Git keeps this folder, so the pages hold the market, the offering, and the competitor names of your project. To keep them out of git, add the folder to `.gitignore`.
 - **Vendor archetype files.** `.competitive-intelligence/vendor-archetype-handoff.json` and the classification artifact.
 
@@ -124,18 +176,19 @@ The plugin keeps what it learns in a knowledge graph: `docs/competitive-intellig
 
 Only `scripts/ci_graph.py` writes the graph. Do not edit a page by hand. The commands are `init`, `upgrade`, `new`, `set`, `body`, `link`, `unlink`, `remove`, `resolve`, `regen`, `check`, `log`, `ingest`, `view`, `results`, `pages`, `verify`, and `verify-run`.
 
-- `ingest <session folder> [--result FILE]` writes the pages of a run. It works on a copy of the graph, and it changes the graph only when the check passes. When the check fails, no page changes and no file is removed. When the project has no graph, it makes one and prints `INIT: docs/competitive-intelligence/`. After a good run it removes each file that it wrote into pages. It keeps the files that another plugin still reads (`READER_FILES` in `scripts/cilib/ingest.py`), the state files, and the result files. It writes `pages.json` into the session folder. The file lists the page of each item.
+- `ingest <session folder> [--result FILE]` writes the pages of a run. It works on a copy of the graph, and it changes the graph only when the check passes. When the check fails, no page changes and no file is removed. When the project has no graph, it makes one and prints `INIT: docs/competitive-intelligence/`. After a good run it removes each file that a page holds: an item page, or the Run page for the files of `RUN_PAGE_HANDLERS` in `scripts/cilib/ingest.py`. A file that gave no page stays, and the output names it in a `NO PAGE:` line. It keeps the state files, `result.json` included. After a clean `ingest --result F` with no session folder, `F` is not in `.competitive-intelligence/`. It writes `pages.json` into the session folder. The file names each removed file and lists the page of each item.
 - `verify KEY --by human:<login>` and `verify-run RUN --by human:<login>` confirm one page, or a run and each page of it. Each page gets `status: stable` and one more `verified` entry, so a second confirmation keeps the first. `resolve` and `verify-run` take a session id (the `run_id` of the Run page).
 - `view RUN FILE` builds a session file again from the pages. The new file has the same content as the file that `ingest` read.
 - `results` prints the result file (`plugin-result/1`) of a run from the Result pages. `pages TYPE [--run KEY]` prints the pages of one type as JSON. Neither command writes a file.
-- A page of the type Market, Competitor, Offer, or Source belongs to all runs. It keeps the item of each run under the name of the run, so `view` of an older run shows the data of that run. The fields of the page itself (for example the threat level) hold the data of the latest run.
+- A page of the type Market, Competitor, Offer, or Source belongs to all runs. It keeps the item of each run under the name of the run, so `view` of an older run shows the data of that run. Each field of the page itself (for example the threat level) holds the value of the newest run that gives the field. The newest run has the latest `started_at`; a run with no `started_at` is the oldest, and `run_id` decides a tie. The field `field_runs` names the run of each value. So the order of 2 ingests does not change the graph. A run gives only the fields that its files give: a run that names no market joins the one market of the graph and changes none of its fields. A run from one archetype file has no `started_at`, so it is the oldest, and `run_id` (a hash of the file) orders two such runs. A start time that is not ISO 8601 also ranks the run oldest, and `ingest` prints one `note:` line. A field that a person gives with `ci_graph.py new` (the title and the description too) or sets with `ci_graph.py set` is kept: `field_runs` names `(person)` for it, and no run replaces it.
+- Each page that a run writes links to its Run page with the field `run`. The check (rule `CI-run`) gives an ERROR for a page with no `run` link, except for a page that a person made: a Market, Competitor, Offer, or Source page whose `field_runs` names `(person)` for each field. `ci_graph.py new` writes such a page, so a fact that a person gives does not stop a later `ingest`. A later run that cites the same thing adds its `run` link. `new` refuses a page of each other type with no `run` link, because that page belongs to 1 run.
 
 ## The write flow
 
 1. Each skill writes its files into the session folder, as before.
 2. The last step of the skill runs `ci_graph.py ingest`. The pages have `status: draft`.
-3. In a run with a person, the skill asks one question: "Learn these results?" On yes, `learn` sets `status: stable` on each page of the run.
-4. In a plugin run, the skill asks nothing, and the pages stay `draft`. A halted plugin run has no session folder of its own, so it runs `ingest --result <result file>` with no path.
+3. In a run with a person, the skill asks one question with `AskUserQuestion`: "Learn these results?" On yes, `learn` sets `status: stable` on each page of the run. When the session has no `AskUserQuestion` tool, for example in `claude -p`, the skill asks nothing, and it writes the line `Next: /competitive-intelligence:learn <session>`. Run that command to confirm the pages.
+4. In a plugin run, the skill asks nothing, and the pages stay `draft`. A halted plugin run has no session folder of its own, so it runs `ingest --result <halt file>` with no path.
 5. A skill that reads a file of an earlier run runs `view`, because `ingest` moved the file into the graph.
 
 A PostToolUse hook (`hooks/brain-hook.sh`) runs `regen` and both checks after each write to the bundle and each call of `ci_graph.py`.
@@ -144,7 +197,32 @@ A PostToolUse hook (`hooks/brain-hook.sh`) runs `regen` and both checks after ea
 
 ## Run for a coach
 
-The `business-case` coach calls the skill `competitive-intelligence:discover` or `competitive-intelligence:analyze` with the `Skill` tool. The arguments are a `plugin-run` block, or 1 line that is the path of a file that holds the block. The block has the fields `command`, `automated`, `answers_path`, `case`, `run_id`, and `inputs_from`. In a plugin run, the skill asks nothing and shows no checkpoint. It takes each answer from the answers file, and it uses the default in `result-file.json` for each answer that is missing. It starts the phase agents itself. Then it writes the result file. The run happens in the conversation of the coach, so it has each tool of that session. `questions/discover.json` and `questions/analyze.json` list the inputs of each skill. ADR-004 gives the details.
+The `business-case` coach calls the skill `competitive-intelligence:discover` or `competitive-intelligence:analyze` with the `Skill` tool. The arguments are a `plugin-run` block, or 1 line that is the path of a file that holds the block. The block has the fields `command`, `automated`, `answers_path`, `case`, `run_id`, and `inputs_from`. In a plugin run, the skill asks nothing and shows no checkpoint. It takes each answer from the answers file, and it uses the default in `result-file.json` for each answer that is missing. It starts the phase agents itself. Then it writes the result file. The run happens in the conversation of the coach, so it has each tool of that session. The session of the coach must give the grants in [Grants that a caller must give](#grants-that-a-caller-must-give). `questions/discover.json` and `questions/analyze.json` list the inputs of each skill. ADR-004 gives the details.
+
+## Grants that a caller must give
+
+A plugin run of this plugin gets no permission from its own tools list. The session that starts it must give these grants, or a run in the default mode refuses the calls and writes no result. `<plugin root>` is the absolute path of the install folder of this plugin. `<answers path>` is the file that the `plugin-run` block names, and it needs a grant only when it is outside the project. Each is an absolute path, so a rule has 2 slashes, for example `Read(//srv/plugins/pricing/**)`. `caller-grants.json` holds the same list.
+
+<!-- caller-grants:start -->
+```
+Bash(uv run <plugin root>/scripts/ci_graph.py*)
+Bash(uv run "<plugin root>/scripts/ci_graph.py*)
+Bash(uv run <plugin root>/scripts/result_name.py*)
+Bash(uv run "<plugin root>/scripts/result_name.py*)
+Edit(/.competitive-intelligence/**)
+Read(/<plugin root>/**)
+Read(/<answers path>)
+WebSearch
+WebFetch
+mcp__<research server>
+```
+<!-- caller-grants:end -->
+
+- `WebSearch`: With no web grant, the run goes on and writes its result file. The result file records the web research as a gap, and the sources of its results have the type `model` or `default`. Give this grant only in a session whose input you trust, because it lets the run send words of the case to the search provider in a query.
+- `WebFetch`: With no web grant, the run goes on and writes its result file. The result file records the web research as a gap, and the sources of its results have the type `model` or `default`. Give this grant only in a session whose input you trust, because it lets the run send data of the case to any address.
+- `mcp__<research server>`: With no research server, or no grant for it, the gatherer uses `WebSearch` and `WebFetch`. Give this grant only in a session whose input you trust, because it lets the run send data of the case to the research server.
+
+`business-case` does not give these grants. In a session with a person, Claude Code asks for each call.
 
 ## Configuration
 

@@ -6,8 +6,8 @@ from pathlib import Path
 import yaml
 
 from jtbdlib import DataError, UsageError, logbook, manifest, regen, schema
-from jtbdlib.bundle import DEFAULT_DIR, GRAPH, bundle_dir, check_dir, read, ref, registry_add
-from jtbdlib.ids import next_id, require_type, resolve
+from jtbdlib.bundle import DEFAULT_DIR, GRAPH, bundle_dir, check_dir, read_whole, ref, registry_add
+from jtbdlib.ids import next_id, path_key, require_type, resolve
 from jtbdlib.page import dump, ordered, parse, write_text
 
 PROTECTED_KEYS = ("type", "generated", "protected")
@@ -82,11 +82,26 @@ def log(root, operation, text, actor=None) -> None:
     logbook.append(bundle_dir(root) / "log.md", operation, text, actor or schema.plugin_actor())
 
 
+class _TextTimeLoader(yaml.SafeLoader):
+    """A SafeLoader that reads a date or a time as the text that the person gave (STORY-186).
+
+    No jtbd field takes a YAML date: the time fields are strings in the schema, and the
+    page read turns each date into text. So a value such as 2026-11-06T22:21:48Z stays
+    that text, at each depth of a list or a map.
+    """
+
+
+_TextTimeLoader.yaml_implicit_resolvers = {
+    first: [(tag, regexp) for tag, regexp in resolvers if tag != "tag:yaml.org,2002:timestamp"]
+    for first, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items()
+}
+
+
 def parse_set(item) -> tuple[str, object]:
     if "=" not in item:
         raise UsageError(f"{item!r} is not KEY=VALUE")
     key, value = item.split("=", 1)
-    return key.strip(), (yaml.safe_load(value) if value.strip() else "")
+    return key.strip(), (yaml.load(value, Loader=_TextTimeLoader) if value.strip() else "")
 
 
 def _apply(frontmatter, pairs, verb) -> None:
@@ -107,8 +122,14 @@ def write_page(root, path, frontmatter, body, type_name, *, regenerate=True) -> 
         regen.write(root)
 
 
+def _whole(root, key):
+    """The bundle for a command on 1 page. A wrong path key is a usage error (exit 2) before the graph is read."""
+    path_key(bundle_dir(root), key)
+    return read_whole(root)
+
+
 def _load(root, key):
-    bundle = read(root)
+    bundle = _whole(root, key)
     path = resolve(bundle, key)
     page = bundle.pages.get(path) or parse(path)
     if page.error:
@@ -240,6 +261,12 @@ def verify_run(root, key, by) -> list[Path]:
     page_ref = ref(bundle.dir, path)
     pages = [(path, page)] + [(other, item) for other, item in sorted(bundle.pages.items())
                               if other != path and item.frontmatter.get("run") == page_ref]
+    answers = page.frontmatter.get("wtp_sample_size")
+    if isinstance(answers, int) and not isinstance(answers, bool) and answers > 0 and not [
+            item for _other, item in pages if item.type == "WtpValidation"
+            and any(item.frontmatter.get(name) not in (None, "", []) for name in schema.WTP_SURVEY_FIELDS)]:
+        raise DataError(f"{page.id} has a survey of {answers} answers, but no WtpValidation page of the run holds a "
+                        "survey value, so nobody can confirm it. Nothing is written.")
     entry = {"by": by, "at": logbook.stamp()}
     updated = []
     for other, item in pages:
@@ -259,4 +286,4 @@ def verify_run(root, key, by) -> list[Path]:
 
 
 def resolve_key(root, key) -> Path:
-    return resolve(read(root), key)
+    return resolve(_whole(root, key), key)

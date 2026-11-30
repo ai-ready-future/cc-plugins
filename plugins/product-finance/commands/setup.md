@@ -1,6 +1,6 @@
 ---
 description: Guided onboarding to collect baseline financial assumptions for product finance analysis
-allowed-tools: Bash(uv run ${CLAUDE_PLUGIN_ROOT}/scripts/*)
+allowed-tools: Bash(uv run ${CLAUDE_PLUGIN_ROOT}/scripts/jtbd_read.py *), Edit(/.product-finance/**), Read(/${CLAUDE_PLUGIN_ROOT}/templates/auto-config.template.json), Read(/${CLAUDE_PLUGIN_ROOT}/commands/discover.md), Read(/${CLAUDE_PLUGIN_ROOT}/templates/assumptions.json), Read(/${CLAUDE_PLUGIN_ROOT}/docs/KPI_DEFINITIONS.md)
 ---
 
 Run only this plugin's own scripts, as `uv run ${CLAUDE_PLUGIN_ROOT}/scripts/<file>.py ...`, one command per Bash call. The grant of this command covers only those scripts, so run no inline code in any language, and write every file with the Write tool.
@@ -9,7 +9,7 @@ Run only this plugin's own scripts, as `uv run ${CLAUDE_PLUGIN_ROOT}/scripts/<fi
 
 Before you ask the person any question, check whether `.product-finance/auto-config.json` exists and has `"enabled": true`. When it does, take each answer from its `question_keys` and ask nothing.
 
-**To use auto-config:** Copy `templates/auto-config.template.json` to
+**To use auto-config:** Copy `${CLAUDE_PLUGIN_ROOT}/templates/auto-config.template.json` to
 `.product-finance/auto-config.json`, set `"enabled": true`, and change `question_keys` to your values.
 
 ---
@@ -194,14 +194,14 @@ Collect **fully-loaded costs** (salary + benefits + overhead = typically 1.5-2x 
 - `skip` - Skip for now (can add later)
 
 #### If `jtbd`:
-- Read the jtbd graph as **Person run** in `commands/discover.md` says.
+- Read the jtbd graph as **Person run** in `${CLAUDE_PLUGIN_ROOT}/commands/discover.md` says.
 - On a `NO-JTBD:` line, show that line, and then ask this question again with only the options `manual` and `skip`:
 
   **Question:** "Do you have market sizing data?"
 
   Follow the option the person picks.
 - Show each jtbd segment with its monthly willingness to pay, and ask the person to confirm each one.
-- A confirmed segment becomes one of the person's own segments in `segments` of `.product-finance/assumptions.json`, and then the merge in **Person run** of `commands/discover.md` applies.
+- A confirmed segment becomes one of the person's own segments in `segments` of `.product-finance/assumptions.json`, and then the merge in **Person run** of `${CLAUDE_PLUGIN_ROOT}/commands/discover.md` applies.
 - Store only the segment's `segment_name`: the merge sets its `willingness_to_pay` to 12 times the monthly value, and its `wtp_source` to the accepted file's path.
 - Import no market size: jtbd gives none. TAM, SAM and SOM stay null, as with `skip`.
 
@@ -264,8 +264,15 @@ Collect **fully-loaded costs** (salary + benefits + overhead = typically 1.5-2x 
 
 **If yes:**
 
-- "Target Rule of 40 score?" (number, default: 40)
-  - *Explanation: Growth % + EBITDA Margin % ≥ 40% indicates healthy SaaS business*
+- "Target Rule of 40 score: 40, 50 or 60?" (default: 40)
+  - *Explanation: 40 is Feld's rule (2015). 50 has no published benchmark: a bar you set. Vista (2026) calls 60 "an emerging aspiration, not a universal baseline".*
+  - Store a chosen target as `targets.rule_of_40_target` in `.product-finance/assumptions.json`, written as a JSON integer (40, 50 or 60).
+  - Pressing Enter at this question stores no target and removes any `targets.rule_of_40_target` already in the file, so runs report `(default)`. Typing 40 stores 40.
+  - Tell the person: the health check and `rule_of_40.py --assumptions` use this target when a run gives none. A target given on a run wins.
+  - Any answer other than 40, 50 or 60 is asked again once, with the three values. A second wrong answer stores no Rule of 40 target and removes any `targets.rule_of_40_target` already in the file, and the setup summary says `Rule of 40 target: not stored (<value> is not 40, 50 or 60); runs use 40.`
+  - In automated mode, an auto answer (`target_rule_of_40`) that is not 40, 50 or 60 is not stored and removes any `targets.rule_of_40_target` already in the file, and the setup summary says `Rule of 40 target: not stored (<value> is not 40, 50 or 60); runs use 40.`
+  - An automated run whose auto answers carry no `target_rule_of_40` stores no target and removes any `targets.rule_of_40_target` already in the file, so runs report `(default)`.
+  - The setup summary's `Rule of 40 target:` line reports the target the next run will use: the stored target, or 40 when none is stored.
 - "Target LTV:CAC ratio?" (number, default: 3.0)
   - *Guidance: 3:1 is minimum healthy, 5:1+ is excellent*
 - "Target CAC payback period (months)?" (number, default: 12)
@@ -273,20 +280,21 @@ Collect **fully-loaded costs** (salary + benefits + overhead = typically 1.5-2x 
 - "Target gross margin %?" (number, default: 70)
   - *Guidance: 70%+ is typical for SaaS*
 - "Target Magic Number?" (number, default: 0.75)
-  - *Explanation: Sales efficiency metric, 0.75-1.0+ is healthy*
+  - *Explanation: Sales efficiency metric, 0.75 or more is healthy*
 
 **If no:**
 - Use standard SaaS benchmarks as defaults
+- Answering no to the targets question removes any `targets.rule_of_40_target` already in the file, so runs report `(default)`.
 
 ## Output
 
 ### File: `.product-finance/assumptions.json`
 
-Creates/updates the assumptions file following the schema defined in `templates/assumptions.json`.
+Creates/updates the assumptions file following the schema defined in `${CLAUDE_PLUGIN_ROOT}/templates/assumptions.json`.
 
 **Location:** `.product-finance/assumptions.json` (relative to project root)
 
-**Schema compliance:** Follows JSON schema from `templates/assumptions.json`
+**Schema compliance:** Follows JSON schema from `${CLAUDE_PLUGIN_ROOT}/templates/assumptions.json`
 
 **Structure:**
 ```json
@@ -343,7 +351,7 @@ Current Metrics (Existing Product):
   - Monthly Churn: 3%
 
 Targets:
-  - Rule of 40: ≥40
+  - Rule of 40 target: 40
   - LTV:CAC: ≥3.0
   - CAC Payback: ≤12 months
   - Gross Margin: ≥70%
@@ -376,7 +384,7 @@ Next steps:
 **Error Handling:**
 - If `.product-finance/` directory doesn't exist, create it
 - If `assumptions.json` exists, ask: "Assumptions file exists. Update (merge) or overwrite?"
-- Validate against JSON schema from `templates/assumptions.json`
+- Validate against JSON schema from `${CLAUDE_PLUGIN_ROOT}/templates/assumptions.json`
 - Provide helpful error messages if validation fails
 
 **Smart Defaults:**
@@ -531,7 +539,7 @@ Growth:
   - Sales cycle: 90 days
 
 Targets: custom
-  - Rule of 40: 50
+  - Rule of 40 target: 50
   - LTV:CAC: 4.0
   - CAC payback: 10 months
   - Gross margin: 75%
@@ -587,9 +595,9 @@ Targets: defaults
 
 ## References
 
-- **Schema:** `templates/assumptions.json` - Full JSON schema definition
+- **Schema:** `${CLAUDE_PLUGIN_ROOT}/templates/assumptions.json` - Full JSON schema definition
 - **Methodology:** `BRAINSTORMING.md` - Design philosophy and financial frameworks
-- **KPI Definitions:** `docs/KPI_DEFINITIONS.md` - Detailed metric explanations (coming soon)
+- **KPI Definitions:** `${CLAUDE_PLUGIN_ROOT}/docs/KPI_DEFINITIONS.md` - Detailed metric explanations (coming soon)
 - **Benchmarks:** Industry standard ranges for validation
 
 ---

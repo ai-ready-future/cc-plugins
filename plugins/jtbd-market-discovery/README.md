@@ -2,13 +2,102 @@
 
 Find market opportunities with Jobs To Be Done (JTBD) and numbers. The plugin guides you from one job statement to ranked opportunities, customer segments and a validated price.
 
-**Version:** 1.8.0
+**Version:** 1.12.0
 **Author:** ai-advanced-futures
 **License:** MIT (see `NOTICE`)
 
-## What's New in v1.8.0
+`ask` requires knowledge 2.0.0 or later. A single known read query, including
+`regen --check`, leaves the brain hook without regeneration or checks. Writes
+retain regeneration and both checks. Compound commands retain the write-check path.
 
-- A run now writes its output as the `jtbd` graph in `docs/jtbd/`. The agents `output-assembler` and `wtp-validator` call `jtbd_graph.py write-run` at the end of a run.
+## Changes in v1.12.0
+
+`ask` uses the shared evidence reader first for normal questions. It requires knowledge 2.0.0 or later. Exact domain checks remain available.
+
+
+## Earlier changes in v1.11.10
+
+- The skills `discover` and `wtp-check` grant `Edit(/.jtbd-market-discovery/**)` in place of `Write`, so they write files only in `.jtbd-market-discovery/` with the file tools, and each other write asks you. Before, the bare `Write` let a plugin run write any path in the project with no question (issue 1598, STORY-378).
+
+## What Was New in v1.11.9
+
+- A very long whole number (about 310 digits or more) in an EVC input gives 1 line that names the field, with exit 1 and no file. This holds for `run_phase_7.py` and for `write-run`. Before, `float()` of the number raised `OverflowError`, and the run ended with a traceback. `is_default` compares the number with `==` and calls no `float()`, and `_number` of `run_phase_7.py` says `<field> is too large for a number`.
+
+## What Was New in v1.11.8
+
+- `write-run` finds the step of a need whose `step` text is a number, a space and text, with no mark after the number (for example `7 Reconcile invoice details with order and receipt records`). The text must agree with the title of that step: one is the start of the other, and the shorter one ends at the end of a word. A text with a number and other text (for example `9 hours to check each invoice`) names no step. Before, a run with this form ended with `GRAPH: FAILED 1 ERROR: the need 'N001' names no step of p2.json` and wrote no page (STORY-320).
+
+## What Was New in v1.11.7
+
+- Phase 7 uses the default of an assumption when nobody gave a value, and takes no rate from `p4.json`. `run_phase_7.py` refuses an assumption that is marked `default` and does not have the default value, and `write-run` stops on a `p7.json` or a `customer_value` result with that fault. Before, a run could use an estimate of Phase 4 (for example a labor rate of 35.5) and name it a default rate in the result file (STORY-287).
+
+## What Was New in v1.11.6
+
+- Each skill names each script that it runs in its Bash grant (`scripts/<file> *`). Before, the grant `scripts/*` also permitted `uv run` of a file outside the scripts folder through a path with `..`, also a file of the project (STORY-283).
+
+## What Was New in v1.11.5
+
+- `probe-plugin.sh` finds another plugin in the Claude config folder: `$CLAUDE_CONFIG_DIR` when it is set, else `~/.claude`. Before, a session with the variable set found no install of another plugin, and the step that needed it gave no result and no error (STORY-281).
+
+## What Was New in v1.11.4
+
+- `setup`, `learn` and `ask` grant only the commands of their steps. `setup` had the whole shell, and `learn` and `ask` had each program that `uv run` can start. `ask` runs no `knowledge.py` command, because `knowledge:ask` runs them. A `setup` with a bundle folder other than `docs/jtbd` asks the person to approve the `sed` command.
+
+## What Was New in v1.11.3
+
+- `write-run` gives a score to each scored need of `p6.json`, and not only to the needs of the top list. The agent `opportunity-scorer` and the phase 6 skill give the full list as `scored`.
+
+## What Was New in v1.11.2
+
+- `setup` writes the router block in `CLAUDE.md` with no refused command.
+
+## What Was New in v1.11.1
+
+- The ODI part (40%) of the composite score is no longer 0 in a real run. The agent `opportunity-scorer` wrote the old key in `p6.json`, and `composite_scorer.py` read `opportunity_score`. Each writer text now gives `opportunity_score`. `composite_scorer.py` and `write-run` read the old key when `opportunity_score` is absent, so a session from before the fix keeps its score.
+
+## What Was New in v1.11.0
+
+- The graph in `docs/jtbd/` is the only output of a run. The plugin does not write the 4 files `customer-needs.json`, `opportunity-scores.json`, `evc-analysis.json` and `wtp-validation.json` any more, and it does not write the `results/` folder.
+- The result file is `result.json` in the session folder, a state file of the run. A resumed run writes `result-2.json`, then `result-3.json`. `jtbd_state.py place-result` has the new option `--session-dir`.
+- A halt before a session folder writes its result file in `.jtbd-market-discovery/`. After a clean `write-run`, the command removes that file, because the Run page holds its values.
+- The plugin does not read the files of an earlier version. A person can delete them.
+
+## What Was New in v1.10.5
+
+- `learn`, Step 6, shows the full text of the GitHub issue after the first yes and asks a second question. The repository `ai-advanced-futures/cc-plugins` is public. The issue opens only after a yes to the second question (STORY-264).
+
+## What Was New in v1.10.4
+
+- `write-run` reads a step that starts with its number ("7. Check ...", "7) ...", "7: ...", "Step 7: ..."). Before, a need with such a step text stopped the run with "names no step of p2.json". The text after the number is matched to a step title first, then the number is matched to a step number. A need that still names no step stops the run, as before.
+- `write-run` writes a `wtp-check` that has no upstream run. The WtpValidation page then has no `segment` link, and `write-run` prints a warning. A `wtp-check` that reads a run with Segment pages still stops when a segment name has no page. The `segment` link of WtpValidation is not required any more.
+- `write-run` upgrades the manifest of an existing graph before it writes, so a graph from an older version takes the new link rule.
+
+## What Was New in v1.10.2
+
+- `jtbd_graph.py set` and `new --set` keep a value that YAML reads as a date or a time as the text that the person gave. Before, `set RUN-01 finished_at=2026-11-06T22:21:48Z` exited 1, because the schema wants a string, so the Run page got no `finished_at` and `verify-run` refused it.
+- `learn`, Step 3, sets `finished_at` of a quick validation from `date` and confirms the run. It names the form of the `run` field and the schema file that lists the fields of each type.
+
+## What Was New in v1.10.0
+
+- `run_phase_9.py --segment-column` gives the survey numbers and the Van Westendorp points of each segment.
+- `write-run` and `verify-run` refuse a check with a survey and no survey value.
+- `learn`, `ask` and `setup` run `git rev-parse --show-toplevel` on its own and write the path in each command.
+
+## What Was New in v1.9.1
+
+- The commands that read the graph (`results`, `pages`, `resolve`, `verify-run`, and the writes `set`, `body`, `link`, `unlink` and `remove`) stop with exit 1 when a page of the graph does not parse, has no type or cannot be read, or when a folder of the graph cannot be listed. 1 line on stderr names the file. Before, they skipped the page or the folder and gave a wrong answer with exit 0. `check` names a folder that it cannot list.
+
+## What Was New in v1.9.0
+
+- No agent runs code that the model writes. The agents have no `Bash` tool. The skills `discover` and `wtp-check` run the scripts (`uv run`) between the agent starts, and the agents read the result files.
+- The agents `orchestrator` and `wtp-check-runner` are gone. The `discover` skill runs the phases and the `wtp-check` skill runs the price check.
+- The skill starts the agents one at a time, in the foreground. A person's run works the same as before.
+- New scripts for phases 6 to 9 (`run_phase_6.py` to `run_phase_9.py`), `jtbd_state.py merge-needs` and `jtbd_state.py place-result`.
+- Each agent has a narrow `tools:` line: `Read, Write`, and `Glob` for `output-assembler` and `wtp-validator`.
+
+## What Was New in v1.8.0
+
+- A run now writes its output as the `jtbd` graph in `docs/jtbd/`. The skills `discover` and `wtp-check` call `jtbd_graph.py write-run` at the end of a run.
 - Three new skills: `setup`, `ask` and `learn`. A hook checks the graph after each write.
 - At the end of `discover`, `wtp-check` and `quick-validate`, the skill asks one question: "Learn these results?" On yes, `learn` confirms the pages.
 - Four files at the root of `.jtbd-market-discovery/` are not written any more: `job-statement.json`, `job-steps.json`, `customer-segments.json` and `final-output.json`. The graph holds the same values. Four files stay, because other plugins read them: `customer-needs.json`, `opportunity-scores.json`, `evc-analysis.json` and `wtp-validation.json`.
@@ -22,7 +111,7 @@ Find market opportunities with Jobs To Be Done (JTBD) and numbers. The plugin gu
 ## What Was New in v1.6.0
 
 - Three skills replace the three commands: `discover`, `quick-validate` and `wtp-check`.
-- The skills ask you the questions. A subagent cannot ask, so the orchestrator writes a questions file and stops. The `discover` skill asks you, then starts the orchestrator again.
+- The skills ask you the questions. A subagent cannot ask, so an agent writes a questions file and stops. The `discover` skill asks you, then goes on with the phase.
 - Scripts run with `uv run`. Each script lists its own packages.
 - The plugin result file standard, its checker and its tests are in the plugin folder.
 - Seven defaults are registered in `result-file.json`. Each default that a run used is named in the result file.
@@ -93,7 +182,7 @@ The 10 phases:
 
 1. Job identification
 2. Job decomposition (12 to 15 universal steps)
-3. Need generation (80 to 100 needs, 4 agents in parallel)
+3. Need generation (80 to 100 needs, 4 agents, one at a time)
 4. Time-task analysis
 5. Survey design (optional)
 6. Opportunity scoring (ODI)
@@ -102,7 +191,7 @@ The 10 phases:
 9. WTP validation
 10. Output generation
 
-To continue a run, start `discover` again. The orchestrator reads `state.json` and starts at the first phase that is not complete.
+To continue a run, start `discover` again. The skill reads `state.json` and starts at the first phase that is not complete.
 
 ### quick-validate
 
@@ -129,16 +218,17 @@ Do you only need to test a price?
 
 ## How it works
 
-The `discover` skill asks the questions in your conversation. It starts the orchestrator (`agents/orchestrator.md`). The orchestrator starts one fresh agent for each phase. Each agent reads its inputs from disk, writes its output to `.jtbd-market-discovery/<session>/pN.json`, and ends.
+The `discover` skill asks the questions in your conversation. It runs the phases itself, and it starts one fresh agent for each phase, one at a time. Between the starts, it runs the scripts with `uv run`. Each agent reads its inputs from disk, writes its output to `.jtbd-market-discovery/<session>/pN.json`, and ends.
 
-- **Small context.** Each phase uses about 5 to 10 thousand tokens. A single agent that does all phases reaches about 143 thousand.
+- **Small context.** Each agent uses about 5 to 10 thousand tokens. A single agent that does all phases reaches about 143 thousand.
 - **Safe state.** The output of each phase is on disk. A run survives a context compaction.
-- **Questions.** At a checkpoint the orchestrator writes `questions.json` and ends with `QUESTIONS: <path>`. The skill asks you, writes `answers.json` and starts the orchestrator again.
+- **No model-written code.** No agent has `Bash`. A script gives each exact number, and the agent reads the result file.
+- **Questions.** At a checkpoint an agent writes `questions.json` and ends with `QUESTIONS: <path>`. The skill asks you, writes `answers.json` and goes on.
 - **No checkpoints.** A start with no `checkpoints` field never stops.
 
 The state folder `.jtbd-market-discovery/` can hold your survey data. Do not commit it.
 
-Phases 6 to 9 write a helper Python file in the session folder and run it with `uv run`. Claude Code asks you to approve each run.
+Phases 6 to 9 run a fixed script of the plugin with `uv run` (`run_phase_6.py` to `run_phase_9.py`). The skill runs it, and no agent writes code.
 
 ### Architecture
 
@@ -153,7 +243,7 @@ Each run writes these files to its session folder:
 - `state.json` (the state of the run)
 - an executive summary
 
-Each run also writes one result file, in the shared plugin result shape, to `.jtbd-market-discovery/results/`. A halted run writes it too, with its gaps. [ADR-003](docs/adr/ADR-003-plugin-result-file.md) records the rules.
+Each run also writes one result file, in the shared plugin result shape, as `result.json` in its session folder. The save code writes the `Result` pages from it. A halted run writes it too, with its gaps. [ADR-003](docs/adr/ADR-003-plugin-result-file.md) records the rules.
 
 Example of an opportunity in `final-output.json`:
 
@@ -161,7 +251,7 @@ Example of an opportunity in `final-output.json`:
 {
   "opportunity_id": "O001",
   "title": "Minimize coverage gaps during critical periods",
-  "scores": { "composite": 87, "odi_score": 82, "financial_score": 91 },
+  "scores": { "composite": 87, "odi_score_normalized": 82, "financial_score": 91 },
   "segment_id": "S001",
   "evc_monthly": 11513,
   "wtp_validated": 75
@@ -176,6 +266,38 @@ Example of an opportunity in `final-output.json`:
 - [ADR-004](docs/adr/ADR-004-jtbd-knowledge-graph.md): the jtbd knowledge graph
 - `references/`: ODI, universal job steps, need generation, EVC, WTP and segmentation guides
 - `templates/`: job statement, job steps, survey, forces, time-task and output schema
+
+## Grants that a caller must give
+
+A plugin run of this plugin gets no permission from its own tools list. The session that starts it must give these grants, or a run in the default mode refuses the calls and writes no result. `<plugin root>` is the absolute path of the install folder of this plugin. `<answers path>` is the file that the `plugin-run` block names, and it needs a grant only when it is outside the project. Each is an absolute path, so a rule has 2 slashes, for example `Read(//srv/plugins/pricing/**)`. `caller-grants.json` holds the same list.
+
+<!-- caller-grants:start -->
+```
+Bash(uv run <plugin root>/scripts/composite_scorer.py*)
+Bash(uv run "<plugin root>/scripts/composite_scorer.py*)
+Bash(uv run <plugin root>/scripts/jtbd_graph.py*)
+Bash(uv run "<plugin root>/scripts/jtbd_graph.py*)
+Bash(uv run <plugin root>/scripts/jtbd_state.py*)
+Bash(uv run "<plugin root>/scripts/jtbd_state.py*)
+Bash(uv run <plugin root>/scripts/report_exporter.py*)
+Bash(uv run "<plugin root>/scripts/report_exporter.py*)
+Bash(uv run <plugin root>/scripts/run_phase_6.py*)
+Bash(uv run "<plugin root>/scripts/run_phase_6.py*)
+Bash(uv run <plugin root>/scripts/run_phase_7.py*)
+Bash(uv run "<plugin root>/scripts/run_phase_7.py*)
+Bash(uv run <plugin root>/scripts/run_phase_8.py*)
+Bash(uv run "<plugin root>/scripts/run_phase_8.py*)
+Bash(uv run <plugin root>/scripts/run_phase_9.py*)
+Bash(uv run "<plugin root>/scripts/run_phase_9.py*)
+Bash(uv run <plugin root>/scripts/survey_adapter.py*)
+Bash(uv run "<plugin root>/scripts/survey_adapter.py*)
+Edit(/.jtbd-market-discovery/**)
+Read(/<plugin root>/**)
+Read(/<answers path>)
+```
+<!-- caller-grants:end -->
+
+The skills `discover` and `wtp-check` use the file tools to write only in `.jtbd-market-discovery/`: their grant is `Edit(/.jtbd-market-discovery/**)`, so each other file tool write asks you. Their scripts write the pages of a run in `docs/jtbd/`. Some scripts also take a path and write there, and the `Bash` rule of each script does not limit that path: `run_phase_6.py` to `run_phase_9.py` (`--out`), `survey_adapter.py` (`--output` and `--raw-output`), `report_exporter.py` (`--output-dir`), `jtbd_graph.py` (`--root` and `init`) and `jtbd_state.py` (`--base` and `--session-dir`). The skills `learn` and `quick-validate` can write any path in the project, because their grant is `Write`.
 
 ## Troubleshooting
 

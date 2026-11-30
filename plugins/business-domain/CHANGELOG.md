@@ -1,5 +1,32 @@
 # Changelog
 
+## 2.0.0
+
+- Use `knowledge:ask` as the normal evidence reader before domain page reads. Requires knowledge 2.0.0 or later; the manifest dependency remains `knowledge` because it has no version floor field. The shared reader takes a question only and searches local registered graphs. No plugin-specific ponder is added.
+- Breaking change: ask stops on stale generated files instead of writing repairs. Run regen and check as a separate approved repair, then repeat the lookup. Keep bundle-only answers, aliases, replacements, and exact typed edges.
+- The Bash hook runs checks only, even for compound or unrecognized commands. Stale generated files stop with a repair command that requires separate approval. Known single reads skip extra hook work. Navigation-changing CLI operations regenerate their own output; direct Write/Edit events retain automatic regeneration. Successful writes retain the brain and general checks.
+- Live checks and speed or cost measurements remain separate; offline tests do not establish a performance gain.
+
+## 1.0.10
+
+### Changed
+- The issue offer of `business-domain:learn` shows the full issue body, asks a second question that says that `ai-advanced-futures/cc-plugins` is public, and opens the issue only after a yes to the second question (STORY-286). Before, it opened the issue after the first yes, which was to the offer and not to the text.
+
+## 1.0.9
+
+### Fixed
+- `set` and `new --set` keep a date or a time as the text that you give, at each depth of a list or a map. Before, a value such as `2026-11-09T19:00:00Z` became a date object, and the save refused the page. `new --set` wrote such a time as `2026-11-09 19:00:00+00:00` (STORY-276).
+
+## 1.0.8
+
+### Changed
+- `probe-plugin.sh` finds another plugin in the Claude config folder: `$CLAUDE_CONFIG_DIR` when it is set, else `~/.claude`. Before, a session with the variable set found no install of another plugin, and the step that needed it gave no result and no error (STORY-281).
+
+## 1.0.7
+
+### Changed
+- The plugin finder does not take a plugin from the `.claude/plugins/` folder of the project (STORY-202).
+
 ## 1.0.6
 
 ### Changed

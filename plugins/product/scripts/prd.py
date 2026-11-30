@@ -56,6 +56,13 @@ from prdlib import statecmd  # noqa: E402
 from prdlib import tree  # noqa: E402
 from prdlib.graph import own_target  # noqa: E402
 from prdlib.hashing import body_hash  # noqa: E402
+from prdlib.textsafe import escape_controls  # noqa: E402
+
+
+def _shown(path: Path, root: Path) -> str:
+    """The path of a page for a line of output, below the root. A file name
+    can hold a line break or an ESC, so each control character is escaped."""
+    return escape_controls(path.relative_to(root))
 
 
 def needs_bundles(fn):
@@ -94,13 +101,14 @@ def cmd_stage(args) -> int:
 def cmd_hash(args) -> int:
     for identifier in args.ids:
         path = ids.resolve(args.root, identifier)
-        print(f"{path.stem} {body_hash(page_mod.load_page(path).body, path.stem)}")
+        print(f"{escape_controls(path.stem)} "
+              f"{body_hash(page_mod.load_page(path).body, path.stem)}")
     return 0
 
 
 @needs_bundles
 def cmd_resolve(args) -> int:
-    print(ids.resolve(args.root, args.id).relative_to(args.root))
+    print(_shown(ids.resolve(args.root, args.id), args.root))
     return 0
 
 
@@ -111,17 +119,22 @@ def cmd_new(args) -> int:
         # The protocol gives an ID. The page stores a bundle-relative path.
         source = ids.resolve(args.root, args.discovered_from)
         links.append(f"discovered_from={own_target(args.root, source)}")
+    notes: list[str] = []
     path = new_page.create(
         args.root, args.type, args.title, args.description,
         status=args.status, body=args.body, traces=args.traces,
-        links=links, sets=args.set)
+        links=links, sets=args.set, notes=notes)
     print(path.relative_to(args.root))
+    # stdout holds the path only: each skill reads the path from it.
+    for note in notes:
+        print(f"note: {path.stem}: {note}", file=sys.stderr)
     return 0
 
 
 @needs_bundles
 def cmd_set(args) -> int:
-    print(edit.set_fields(args.root, args.key, args.pairs, args.actor).relative_to(args.root))
+    print(_shown(edit.set_fields(args.root, args.key, args.pairs, args.actor),
+                 args.root))
     return 0
 
 
@@ -129,13 +142,14 @@ def cmd_set(args) -> int:
 def cmd_link(args) -> int:
     path = edit.link(args.root, args.key, args.field, args.target, args.actor,
                      remove=args.subcommand == "unlink")
-    print(path.relative_to(args.root))
+    print(_shown(path, args.root))
     return 0
 
 
 @needs_bundles
 def cmd_remove(args) -> int:
-    print(f"removed {edit.remove(args.root, args.key, args.actor).relative_to(args.root)}")
+    print("removed " + _shown(edit.remove(args.root, args.key, args.actor),
+                              args.root))
     return 0
 
 
@@ -152,12 +166,13 @@ def cmd_regen(args) -> int:
         # differences wants the readable ones, and read_tree gives both.
         pages, broken = regen_mod.read_tree(args.root)
         regen_mod.require_readable(args.root, broken)
+        regen_mod.require_single_line(args.root, pages)
         found = regen_mod.differences(args.root, pages)
         for path in sorted(found):
-            print(f"STALE: {path.relative_to(args.root)}")
+            print(f"STALE: {_shown(path, args.root)}")
         return 1 if found else 0
     for path in regen_mod.write(args.root):
-        print(path.relative_to(args.root))
+        print(_shown(path, args.root))
     return 0
 
 
@@ -168,7 +183,7 @@ def cmd_drift(args) -> int:
             raise UsageError("--accept needs --actor human:<login>")
         item, target = args.accept
         path = drift_mod.accept(args.root, item, target, args.actor)
-        print(path.relative_to(args.root))
+        print(_shown(path, args.root))
         return 0
     if args.show:
         # Text for a person. It is not a verdict, so it exits 0.
@@ -178,11 +193,14 @@ def cmd_drift(args) -> int:
     if not args.all and not args.ids:
         raise UsageError("give --all, --ids <ID>..., --show <ITEM> <TARGET>, "
                          "or --accept <ITEM> <TARGET>")
-    found = drift_mod.scan(args.root, args.ids)
-    for path, target in found:
-        print(f"{path.stem}\t{target}")
     if args.write:
-        drift_mod.write_flags(args.root, found)
+        # The scan and the flag step run inside 1 lock (STORY-441), so the
+        # lines print after the flag step.
+        found, _changed = drift_mod.scan_and_flag(args.root, args.ids)
+    else:
+        found = drift_mod.scan(args.root, args.ids)
+    for path, target in found:
+        print(f"{escape_controls(path.stem)}\t{escape_controls(target)}")
     # The exit code is the verdict, so a skill never parses this stdout.
     return 1 if found else 0
 
@@ -192,27 +210,27 @@ def cmd_claim(args) -> int:
     # One line for each path, in the shape of cmd_expire: one spec covers one
     # Story or more, and the caller reads the lines it got.
     for path in claims.claim(args.root, args.id, args.actor, args.lease):
-        print(path.relative_to(args.root))
+        print(_shown(path, args.root))
     return 0
 
 
 @needs_bundles
 def cmd_heartbeat(args) -> int:
-    print(claims.heartbeat(args.root, args.id, args.actor,
-                           args.lease).relative_to(args.root))
+    print(_shown(claims.heartbeat(args.root, args.id, args.actor, args.lease),
+                 args.root))
     return 0
 
 
 @needs_bundles
 def cmd_release(args) -> int:
-    print(claims.release(args.root, args.id, args.actor).relative_to(args.root))
+    print(_shown(claims.release(args.root, args.id, args.actor), args.root))
     return 0
 
 
 @needs_bundles
 def cmd_expire(args) -> int:
     for path in claims.expire(args.root, args.actor):
-        print(path.relative_to(args.root))
+        print(_shown(path, args.root))
     return 0
 
 
@@ -247,6 +265,13 @@ def cmd_github(args) -> int:
             "`github apply --snapshot` needs --dry-run. A snapshot is a "
             "recorded read, so apply reads GitHub itself before it pushes. "
             "Run `github apply` with no --snapshot.")
+    save_to = getattr(args, "save_snapshot", None)
+    if save_to and args.snapshot:
+        raise UsageError(
+            "--save-snapshot writes the snapshot that the command reads from "
+            "GitHub, and --snapshot reads no GitHub. Give 1 of the 2.")
+    if save_to:
+        ghsnapshot.check_save_path(save_to)
     context = None
     if args.snapshot:
         snapshot = ghsnapshot.load(args.snapshot)
@@ -255,6 +280,8 @@ def cmd_github(args) -> int:
         client = gh.Gh()
         context = gh.preconditions(args.root, client)
         snapshot = ghsnapshot.fetch(client, context)
+        if save_to:
+            ghsnapshot.save(snapshot, save_to)
     if args.github_command == "pull":
         report = ghpull.pull(args.root, snapshot,
                              login=(context.login if context
@@ -487,8 +514,19 @@ def build_parser() -> argparse.ArgumentParser:
                                     "command calls no GitHub API.")
     github_common.add_argument("--format", choices=["text", "json"],
                                default="text")
-    github_parser = _add(sub, "github", run=cmd_github,
-                         help="the GitHub round trip")
+    github_parser = _add(
+        sub, "github", run=cmd_github,
+        help="the GitHub round trip",
+        description=(
+            "The GitHub round trip. The pull and the plans of 1 sync read "
+            "GitHub 1 time: save 1 snapshot, then run the plans from it. "
+            "`github apply` reads GitHub again."),
+        epilog=(
+            "1 sync: `github pull --save-snapshot F`, with F in a new folder "
+            "outside the repository (for example from `mktemp -d`), then "
+            "`github plan --snapshot F` and "
+            "`github plan --snapshot F --format json`. "
+            "`github apply` reads GitHub again."))
     github_sub = github_parser.add_subparsers(dest="github_command",
                                               required=True)
     # A page did not change, so its hash matches and the plan sends nothing
@@ -498,15 +536,27 @@ def build_parser() -> argparse.ArgumentParser:
                              help="send the bundle values of this page over "
                                   "an edit in GitHub. Give it once for each "
                                   "page.")
-    github_sub.add_parser("plan", parents=[github_common, keep_common],
+    # `plan` and `pull` read GitHub and can save what they read. `apply` takes
+    # no `--save-snapshot`: its snapshot is the state before its writes.
+    save_common = argparse.ArgumentParser(add_help=False)
+    save_common.add_argument(
+        "--save-snapshot", type=Path, metavar="FILE",
+        help="write the snapshot that this command reads from GitHub to "
+             "FILE, with mode 0600. The file holds the title and the body "
+             "of each issue, so name a file outside the repository. Then "
+             "`github plan --snapshot FILE` (text or --format json) reads it "
+             "and calls no GitHub API.")
+    github_sub.add_parser("plan",
+                          parents=[github_common, keep_common, save_common],
                           help="print the change set, write nothing")
     apply_parser = github_sub.add_parser(
         "apply", parents=[github_common, keep_common],
         help="execute the change set")
     apply_parser.add_argument("--dry-run", action="store_true",
                               help="print each change and call nothing")
-    pull_parser = github_sub.add_parser("pull", parents=[github_common],
-                                        help="read GitHub back")
+    pull_parser = github_sub.add_parser(
+        "pull", parents=[github_common, save_common],
+        help="read GitHub back")
     pull_parser.add_argument("--adopt", action="store_true",
                              help="make a page for an issue on the "
                                   "Project that has none")
@@ -517,6 +567,13 @@ def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
     args.root = args.root.resolve()
     try:
+        # The `--actor` of each command that takes one is checked here, one
+        # time (issue 1915). `require_actor` matches the whole text, so
+        # "human:a" and a line break is refused, and no actor can start a line
+        # of log.md or break `generated.by`. A library caller that has no
+        # `main` keeps its own `require_actor` call.
+        if getattr(args, "actor", None) is not None:
+            statecmd.require_actor(args.actor)
         return args.run(args)
     except UsageError as error:
         print(f"ERROR: {error}", file=sys.stderr)

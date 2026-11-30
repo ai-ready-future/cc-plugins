@@ -9,17 +9,20 @@ This level shows how the person and the plugin `ux-hci-design` work with the oth
 [ux-hci-design Plugin] --> [developer agent] : implementation-ready handoff
 [ux-hci-design Plugin] --> [prd plugin] : receives PRD-to-design bridge inputs
 [ux-hci-design Plugin] --> [jtbd-market-discovery plugin] : receives JTBD opportunity data
+[ux-hci-design Plugin] --> [knowledge plugin] : the brain docs/ux-hci-design/ is a graph of the brain standard
+[prd plugin] <-- [ux-hci-design Plugin] : ux_graph.py behavior lists the behavior results (Step 2b of the skill `learn` saves them through `/product:learn`)
+[system-design plugin] <-- [ux-hci-design Plugin] : ux_graph.py tokens --save writes the design tokens as a Convention page (Step 2b of the skill `learn`)
 ```
 
 ## Container Level
 
-This level shows the agents, skills, and schemas inside the plugin.
+This level shows the helper skills, the skills, and the schemas inside the plugin.
 
-### Agents (execution layer)
+### Helper skills (execution layer)
 
-A skill starts an agent with the name `ux-hci-design:<agent>`. An agent cannot ask the person a question.
+A skill starts a helper with the `Skill` tool, with the name `ux-hci-design:<helper>`. A helper is a forked skill, so it runs as a subagent in the foreground. A helper cannot ask the person a question.
 
-| Agent | Model | Role |
+| Helper | Model | Role |
 |-------|-------|------|
 | `ux-researcher` | sonnet | EMPATHIZE: user research, Track 3 handoff decisions |
 | `ux-concept-designer` | sonnet | IDEATE: concept generation, Handoff-Complete criterion |
@@ -44,6 +47,15 @@ A skill starts an agent with the name `ux-hci-design:<agent>`. An agent cannot a
 | `ai-hci-audit` | `/ux-hci-design:ai-hci-audit` | AI-HCI audit |
 | `jtbd-bridge` | `/ux-hci-design:jtbd-bridge` | JTBD to UX artifact bridge |
 | `prd-bridge` | `/ux-hci-design:prd-bridge` | PRD to design specification bridge |
+| `setup` | `/ux-hci-design:setup` | Makes the UX brain, asks if git keeps it |
+| `learn` | `/ux-hci-design:learn` | Confirms the pages of a run |
+| `ask` | `/ux-hci-design:ask` | Answers a question from the UX brain |
+
+### Brain (storage layer)
+
+- `scripts/ux_graph.py` and `scripts/uxlib/`: the save code. `ingest` maps the output files of a phase to pages, `view` prints a file again, `pages` and `behavior` list pages (`behavior --check-prd` compares them with the PRD), and `tokens` lists the design tokens (`tokens --save` writes them into the system design).
+- `docs/ux-hci-design/` (in the project): the pages. `hooks/brain-hook.sh` runs `regen` and the checks after a write.
+- The helpers write plain files to `<output_dir>`. The skill `ux-design` saves them after each phase and removes them. The next helper reads a copy that `view --out` writes to `<output_dir>/inputs/`.
 
 ### Schemas (validation layer)
 

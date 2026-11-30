@@ -9,10 +9,10 @@ This document gives the model of the roadmap bundle. Every roadmap skill obeys i
 |---|---|---|---|
 | Project | PROJECT | `projects/`, exactly one page | ProjectV2. It holds the Status options and the date fields |
 | Milestone | MILESTONE | `milestones/` | Milestone. It has `target_date`, and `traces` and `drifted` as a work item has. It is a container: no parent and no state |
-| Epic | EPIC | `epics/` | Issue with the issue type "Epic" |
-| Feature | FEATURE | `features/` | Issue with the issue type "Feature" |
-| Story | STORY | `stories/` | Issue with the issue type "Story" |
-| Task | TASK | `tasks/` | Issue with the issue type "Task" |
+| Epic | EPIC | `epics/` | Issue with the issue type "Epic", or the label `type:epic` (the `type_mode` of the Project page) |
+| Feature | FEATURE | `features/` | Issue with the issue type "Feature", or the label `type:feature` (the `type_mode` of the Project page) |
+| Story | STORY | `stories/` | Issue with the issue type "Story", or the label `type:story` (the `type_mode` of the Project page) |
+| Task | TASK | `tasks/` | Issue with the issue type "Task", or the label `type:task` (the `type_mode` of the Project page) |
 
 Epic, Feature, Story, and Task are the work items. They share one field set. The
 level order is Epic, Feature, Story, Task. A parent is of a higher level. A level
@@ -33,7 +33,7 @@ Project.
 | AcceptanceCriterion | Page in `criteria/`, prefix CRITERION | The criterion text, `item`, and an optional `check` (an argv list) with `check_declared_by` |
 | Run | Page in `runs/`, prefix RUN | One agent execution: `agent`, `started_at`, `ended_at`, `outcome`, `spec`, `pull_request`, `commit`, and `results[]` (`criterion`, `exit_code`, `commit`) |
 | Claim | A field group on the work item | `claim: { by, at, lease_expires_at, heartbeat_at }` |
-| Event | One line in `roadmap/log.md` | A state change, a claim, a plan, a sync, or a run |
+| Event | One line in `roadmap/log.md` | A state change, a claim, a sync, a run, a learn, a report, an upgrade, a migration, a removal (`remove`), or a change of a page by an agent (`set`, `link`, `unlink`) |
 
 The script writes a Run page one time. After that the page is read-only.
 
@@ -51,7 +51,8 @@ the heading for its date, and the script adds the heading if it does not exist.
 The log is append only. `prd.py init` writes only `# Log`.
 
 An actor string is `human:<login>`, `agent:<id>`, or `process:<id>`. Only the
-scripts use `process:` actors, and `prd.py state` refuses them.
+scripts use `process:` actors, and each `--actor` option of `prd.py` refuses
+them. `--actor` must match the whole text, so a line break is refused.
 
 ## Relationships
 
@@ -69,6 +70,11 @@ scripts use `process:` actors, and `prd.py state` refuses them.
 A `traces` entry is `- { to: prd:/capabilities/CAPABILITY-03.md, hash: a1b2c3 }`.
 An Epic and a Feature must have one trace or more, or the checker gives a warning.
 A Story or a Task stores a trace only when it narrows the traces of its parent.
+
+A new Story with a `parent` and no `milestone` takes the milestone of its parent.
+When the parent has a milestone, the checker gives a warning for a Story with no
+milestone or with another milestone. A later change of the milestone of the
+parent does not change the milestone of its Stories.
 
 These values are derived and not stored: the children of an item, `blocks`, the
 criteria of an item, the runs of an item, the items of a milestone, and "traced
@@ -166,6 +172,7 @@ the STATUS block, the same as the LINKS block.
 | Enum | Values |
 |---|---|
 | `WorkState` | `backlog`, `ready`, `claimed`, `in_progress`, `in_review`, `blocked`, `done`, `released`, `cancelled` |
+| `TypeMode` | `labels`, `issue_types` |
 | `Size` | `S`, `M`, `L` |
 | `RunOutcome` | `passed`, `failed`, `not-checked`, `abandoned` |
 

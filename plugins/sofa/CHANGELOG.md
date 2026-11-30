@@ -1,0 +1,711 @@
+# Changelog
+
+## 15.30.0
+
+STORY-465: the terminal view and the local page act in place, and the published artifact gives the answer as text (FEATURE-53).
+
+- `sofa-floor terminal answer QUESTION (--option N | --words TEXT) [--condition TEXT]`, `terminal chore-done CHORE` and `terminal restart SESSION` send the action to hitl by the route of the live page. The terminal view writes no row of the store and starts no session.
+- The terminal overview says under each need how to answer it in place.
+- The published artifact holds no send action; for each question it gives the answer as text to paste into the hitl session, with no private value.
+
+## 15.29.0
+
+STORY-464: the operator clears each block that a person can clear, from the station view (FEATURE-53).
+
+- The station view lists the questions of the station with their answer, its open chores with "Mark done", and its stopped sessions with "Ask for a restart". The floor lists each open chore with the station that waits for it.
+- A chore done and a restart go to the inbox of hitl as requests (`sofa-floor inbox take` gives their kind and target). hitl sends them on to the orchestrator: the chores station marks the chore done, and the orchestrator restarts the session by section 8. The view writes no row of the store and starts no session.
+- The published artifact and the terminal give the lines to paste into the hitl session.
+- The role files of hitl, orchestrator and chores carry the 2 new lines.
+
+## 15.28.0
+
+STORY-598: the snapshot raises the 7 signals of the operating loop from the floor rules (FEATURE-75).
+
+- New snapshot key `signals`: each open signal with its stream, its feature, its level, its cause in 1 sentence and its numbers: the supply of a stream under its target, a stalled stream, a feature not moving, a feature done but not closed, the fix rate under its floor, the open features of a stream over the WIP limit, and the share of a stream off its target.
+- The signals of the supply, the stall, done but not closed and the fix rate read the same values as the dashboard.
+- 2 new policies of `.claude/sofa-floor.json`: `not_moving_h` (72) and `share_tolerance_pp` (15).
+
+## 15.27.0
+
+STORY-462: the operator answers a question from the needs-you list, and the answer goes to hitl (FEATURE-52).
+
+- Each card of the live floor page has a form: 1 option of the card or an answer in words, and a condition. The page puts the answer line in the inbox of hitl (`hitl-inbox/` next to the store). It writes no row of the state store and makes no call to Slack.
+- `sofa-floor inbox take|reply|list`: hitl takes each answer of the page at each turn of its loop, handles it as a line typed in its terminal, and replies in 1 line. The card shows the state of its answer: sent, hitl has it, done with the reply.
+- With no live hitl session the page sends nothing and says so. The published artifact gives the line to paste into the hitl session.
+- The role file of hitl reads the inbox and acknowledges an answer of the page with `--channel page`.
+
+## 15.26.0
+
+STORY-597: the project configuration holds the goal of a period and the operating policies, each with a default (FEATURE-75).
+
+- New optional key `policies` of `.claude/sofa-floor.json`: `goal` (words and period), `wip_limit`, `queue_order` (`finish-first` or `current`), `supply_target_d` and `share` of each stream. Each policy has a default, so a file with no key policies still reads, with the same digest of its rules.
+- A bad policy stops the read with exit 1 and a line that names the rule by its schema name.
+- The snapshot copies the policies as `rules.policies`, with `fix_rate_floor` (the value of `health.fix_rate_red`).
+- The supply target of a stream defaults to `health.supply_watch_d`; the value card and the supply KPI of the stream read it.
+
+## 15.25.0
+
+STORY-456: the operator produces an executive brief for any period (FEATURE-51).
+
+- `sofa-floor brief [--period day|week|month|selected] [--select SPEC] [--out FILE]` prints the executive brief of 1 period in Markdown: the verdict of the floor and of each line, the value of each stream with its change against the period before, the cost at API list prices, the quality rates, and the open needs.
+- The brief has at most 40 lines, and holds no session name, no words of a card, no summary of a work order and no path.
+
+## 15.24.0
+
+STORY-463: a station opens on its active work orders, with blocked work first (FEATURE-52).
+
+- `sofa-state item set --summary` keeps 1 line on the work of a work order (at most 200 characters). Each item row of the snapshot has it, with a path or a private value hidden.
+- The station view of `sofa-floor` lists each active work order, blocked first, with its roadmap item, its summary (or the words of its id), its work type, its state, its PR and what it waits for. It also lists the work orders that wait on the station and that another station holds.
+- The station view gives the description of the station from the roles table of the plugin: a disclosure on the HTML views, and the line `ABOUT` of `sofa-floor terminal station NAME`.
+
+## 15.23.0
+
+STORY-453: the operator selects a period and replays the floor in it (FEATURE-51).
+
+- `sofa-state snapshot take --period day:DATE|week:DATE|release:last|PR|dates:FROM..TO` selects a period. A release is a `chore(release): ...` change of origin/main, from the release before it. Each section with periods (usage, bugs, quality, cost, value cards, KPIs) then has the period `selected` with the period of the same length before it. A bad period exits 2; an unknown or first release exits 1.
+- New snapshot keys `period` (the selected period and the releases) and `replay` (the open work orders at the start of the period, and each step of their history in it).
+- `sofa-floor --select SPEC` selects the period on each view. Each card shows it first, the band names it, and the live page has a form for a day, a week, a release or 2 dates.
+- The HTML views have a replay level (back, play, next, a slider, the line at each step, and the list of the steps), and `sofa-floor terminal replay` prints each step with the line after it.
+
+## 15.22.0
+
+STORY-460: a work order records the station or the person that it waits for (FEATURE-52).
+
+- `sofa-state item set --waits-on station:<role>|human:<login>|chore:<id>` records what a work order waits for: a station of the team (a role of a session), a person, or an open chore. An empty value clears it, and the free text of `--waits-for` stays. Another value exits 2 and writes no row.
+- Each item row of `sofa-state snapshot take` has `waits_on_kind` (`station`, `person` or `chore`) and `waits_on` (the station or the chore id; never a login), so a view can list the work orders that wait on a station that another station holds.
+
+## 15.21.0
+
+STORY-461: each work order has a work type, also a work order with no roadmap parent (FEATURE-52).
+
+- A work order with no `--type` gets the work type of its id: a roadmap story, feature or milestone and its work orders are `feature`; `issue-*` and `backlog.*` are `issue`; `bug-*`, `fix-*` and `hotfix-*` are `bug`; `PR-<n>-*` has the work type of the row that holds the PR; each other row is `operations`. A given `--type` wins and stays.
+- `item set --type ''` now gives the work type of the id instead of no work type. Another word still exits 2.
+- `item set`, `session upsert` and `item migrate` give each existing row with no work type its work type; `item migrate` prints `work type -> <type>: <n>`.
+- Each item row of `sofa-state snapshot take` has `work_type`.
+- A `bug-*`, `fix-*` or `hotfix-*` work order now counts as a problem on the quality card, also with no `--type`.
+
+## 15.20.0
+
+STORY-450: each KPI of the view shows its normal range, and each view shows the time and the age of its snapshot (FEATURE-49).
+
+- `sofa-state snapshot take` has the new key `kpis`: each KPI of the Quality, Cost, Product and Operations cards (the fix rate, the open problems, the token spend, the changes landed, the supply and the hours since the last landed change) with its value, its normal range and its state (`within`, `below`, `above` or `not measured`).
+- New rule `health.normal_days` (30) of `.claude/sofa-floor.json`: the days of history of each range that comes from the history of the line. A value of the wrong type or out of range stops the read with exit 1.
+- The 3 views of `sofa-floor` give each KPI in words with its range and the rule or history that gives it, so a value outside its range is marked by a word, not only by colour. The live page now gives the time and the age of its snapshot in the band, as the terminal view and the published artifact do.
+- Fix: the Product and Operations cards of 15.19.0 now get the stall of their stream (the snapshot made the stall after the cards).
+
+## 15.19.0
+
+STORY-521: each landed change counts toward 1 value card, in a line scope and a whole-roadmap scope (FEATURE-51).
+
+- `sofa-state snapshot take` has the new key `value`: the Product and Operations cards. For today, this week and the last 30 days, and the period before each: the features shipped and moved forward, the stories finished and the changes landed, in this line and in the whole roadmap; the supply in days with its word (`starving`, `running low`, `enough`, or `no pace yet`); the next step (close, spec, unblock, build); the stall; and the changes landed of 7 days against their normal range. Each landed change counts toward exactly 1 card.
+- New rules `health.supply_red_d` (1) and `health.supply_watch_d` (2) of `.claude/sofa-floor.json`. A value of the wrong type or out of range stops the read with exit 1.
+- The 3 views of `sofa-floor` show the 2 cards with a scope control (this line first), each number against the period before, and a drill-down. `sofa-floor terminal --scope line|roadmap` selects the scope.
+
+## 15.18.0
+
+The retail API prices of the Claude models (the request of the operator, 2026-11-29; a part of PLAN-STORY-670).
+
+- New script `sofa-prices fetch [--write]`: it reads the prices of each Claude model from the pricing page of the Claude docs (base input, 5-minute and 1-hour cache writes, cache hits, output, and the long-prompt price) and writes them with the date into the price table of `.claude/sofa-floor.json`.
+- The price table takes the explicit cache write prices of the page, and a dated model id of a log finds the price of its model.
+- The floor configuration of this repository holds the prices of 21 models (2026-11-29). `/sofa:floor` refreshes them when the user asks.
+
+## 15.17.0
+
+STORY-454: the view shows the cost at API list prices, with the people of the factory (FEATURE-51, CAPABILITY-08, CAPABILITY-09, DECISION-13).
+
+- The rule set `prices` of `.claude/sofa-floor.json` holds a dated price table (`checked_at`, `models` in USD per million tokens), the people of the factory as FTE line items (`people`) and `weekly_hours`. This repository holds the 2 operators of DECISION-13 and no model price yet.
+- `sofa-state snapshot take` has the new key `cost`: for today, this week and the last 30 days, the token cost at list prices (cache writes at 1.25 or 2 times the input price, the long-context factor), the unpriced calls (never priced at 0), the people cost, the factory total, the split by stream, the spend for each landed change, and the normal range; and the cost of each feature and milestone.
+- `sofa-state usage scan` keeps the 1-hour cache write tokens apart.
+- The 3 views of `sofa-floor` show the Cost card with the label "estimate at API list prices, not the bill". The HTML views let the operator set the share of each person; the change is not saved.
+
+## 15.16.0
+
+STORY-455: the view shows the quality rates of a period (FEATURE-51, CAPABILITY-10).
+
+- `sofa-state snapshot take` has the new key `quality`: for today, this week and the last 30 days, the problems (bug work orders) found and closed, the median time to close, the fix rate with its level and word (`healthy`, `backlog growing`, `backlog growing fast`, `no problems found`), the counts of the period before, and the open problems of the last 7 days. The escape rate and the security findings are `not measured`.
+- New rule `health.fix_rate_red` of `.claude/sofa-floor.json` (0 to 1; default 0.70). A value of the wrong type or out of range stops the read with exit 1.
+- The 3 views of `sofa-floor` show the Quality card with a period control, the change against the period before (an arrow and a word, green better, amber same, red worse) and a labelled sparkline. `sofa-floor terminal --period day|week|month` selects the period.
+
+## 15.15.0
+
+STORY-451: the operator drills down from the overview to a line, a station and a work order (FEATURE-49, CAPABILITY-04).
+
+- The HTML views have 4 levels: the overview, the floor, a station and a work order, with links, a Back link and the Escape key at each level. The floor shows the line in 7 stages with each work order, the held work orders with what resolves each, and the bays of the sessions.
+- `sofa-floor terminal floor`, `terminal station NAME` and `terminal order ID` give the same levels in the terminal.
+- `sofa-state snapshot take`: the verdicts give the level and the reason of each open work order.
+
+## 15.14.0
+
+STORY-459: each step that only a person can do is a chore record in the team store (FEATURE-52, CAPABILITY-17, PROBLEM-35).
+
+- New table `chores` and the leaves `sofa-state chore open`, `chore done` and `chore list`: the station that waits, the work order, the words of the step, open or done, the times and who did it.
+- The chores station opens a chore when it gives a person a step, and marks it done when it checked it.
+- `sofa-state snapshot take` has the new key `open_chores`: each open chore with the station that waits for it. A path or a private value in the words shows as `[hidden]`, and the snapshot names no person.
+
+## 15.13.0
+
+STORY-449: the view shows a needs-you list ordered by urgency, with each new need marked (FEATURE-49, CAPABILITY-02).
+
+- `sofa-state snapshot take` has the new key `needs`: the open hitl cards, the most urgent first, then the oldest, each with its level, line, station, work order, wait, and `new` when no person acknowledged it. The level of a need is the level that the verdict of its station gives.
+- The 3 views of `sofa-floor` show "Needs you" under the verdict: each card with its question, its options (the recommended option first, with its reason), where hitl asked it, and where to answer.
+
+## 15.12.0
+
+STORY-603: the snapshot marks a stream stalled when no line landed a change in it for `stream_stall_h` hours (FEATURE-49, CAPABILITY-05).
+
+- `sofa-state snapshot take` has the new key `stalls`: for product, quality and operations, the time of the last landed change, its age, the state (`moving`, `stalled` or `not measured`) and the words ("Stalled: no change for 9 h 48 min").
+- New rule `health.stream_stall_h` of `.claude/sofa-floor.json` (a whole number of hours from 1 to 720; default 6). A value of the wrong type or out of range stops the read with exit 1.
+- The stream of a landed change follows STORY-520: a fix is quality, else the stream of its story, else the stream of its area.
+
+## 15.11.0
+
+STORY-458: the team store keeps the words and the options of each question (FEATURE-52, CAPABILITY-15, PROBLEM-34).
+
+- `sofa-state ask open` takes `--question`, `--option` (1 for each option, in order), `--recommend <n>`, `--reason` and `--channel`. The store keeps them in 3 new columns of `asks` and the new table `ask_options`.
+- The hitl role runs `ask open` with the words of each card when it posts it, and `ask close` when it sends the answer.
+- `sofa-state snapshot take`: each open ask has its question, its options with the recommended one, the reason, the channel, and `answer` (`options`, or `typed` for a question with no option). A path or a private value in these words shows as `[hidden]`.
+- No run stops: `ask open` with no new option works as before.
+
+## 15.10.0
+
+STORY-447: the team store records who acknowledged each need, and when (FEATURE-48, CAPABILITY-02, CONSTRAINT-01).
+
+- New leaf `sofa-state ask ack --id <ask> --by human:<login> --channel slack|claude|page`: the first acknowledgement of a need (an ask to hitl) with the person, the channel and the time. A later one changes nothing.
+- hitl records it at the first reply or reaction of a person of the human team on a card.
+- `sofa-state snapshot take`: each open ask has `acknowledged_at`. The snapshot holds no person; the login is a private value of the snapshot guard.
+- No run stops: an old store gets the table at its next open, and an ask with no acknowledgement has `acknowledged_at` null.
+
+## 15.9.0
+
+STORY-446: the team store keeps the history of each work order, and a bug work type (FEATURE-48, CAPABILITY-10, PROBLEM-32).
+
+- New table `item_history`: `item set` adds 1 row (the old state, the new state, the time and the role) when it makes a row or changes its state. The row of `items` stays as it is.
+- New option `item set --type` (`feature`, `bug`, `issue` or `operations`) and column `items.work_type`. The station skill says who gives it: `bug` for the work that fixes a defect, `feature` for the work of a roadmap story, `operations` for factory work.
+- `sofa-state snapshot take` has the new key `bugs`: for the day, the week and the month that end at `taken_at`, the bug work orders found and addressed, with their times. `schema_version` stays 1.
+- No run stops: an old store gets the table and the column at its next open, and a work order with no type is no bug.
+
+## 15.8.0
+
+STORY-452: the terminal view, the published artifact and the local live page read the same snapshot (FEATURE-50, CAPABILITY-12, CONSTRAINT-01 to CONSTRAINT-03).
+
+- New script `sofa-floor` with 3 views of 1 snapshot: `terminal` (the text view), `artifact --out FILE` (1 self-contained HTML page for the Artifact tool, with only the scrubbed snapshot and the line that it is not live) and `serve` (the local live page on 127.0.0.1: a new snapshot each 10 seconds and each new hand-off of the message log by server-sent events, with no message subject).
+- New command `/sofa:floor [artifact | live | terminal]`: it publishes the artifact (the default), opens the live page, or prints the terminal view.
+- The `/sofa-dashboard` pane shows the terminal view of the floor. When no snapshot can be taken, it shows why and the report of the store.
+- Each view shows the factory band (running, paused at a safe point, not running), the alert rows of an old snapshot and of a factory that is not running, the verdict with its sentence, the line, and each station with the shape and the word of its level. Only caution, serious and critical have a colour; green is only the running state.
+- `sofa-state snapshot take` has the new key `factory`: `run` and `last_handoff_at`. `schema_version` stays 1.
+
+## 15.7.0
+
+STORY-520: each priced API call is charged to the stream of the job that the session held (FEATURE-47, DECISION-06).
+
+- `sofa-state usage scan` also writes the job of each call: the subject of the last `TASK` that the station received at the time of the call.
+- `sofa-state snapshot take` gives each call 1 stream, by the fix rule, then the STORY or FEATURE id of the job, a PR of the job in any form (`PR 2237`, `PR-2237`, `#2237`) and its story, a store row whose id is the job, the area of a landed PR with no story, and the role of the station. The key `usage` has the new keys `streams`, `roles`, `charges`, `not_tied` and `state` (`not measured` for a line with no call). No job subject goes into the snapshot.
+- The landed changes come from the subjects `type(scope): text (#N)` of `origin/main`, with the git rules of the roadmap.
+- 2 new maps of the rule set `streams` of `.claude/sofa-floor.json`: `areas` and `roles`. The script holds the defaults (the process, roadmap and record areas are operations, `test` is quality; the roles tester and security are quality), and an entry of the file wins.
+- No run stops: a store of sofa 15.5.0 gets the column `job` at its next open, and its old calls go by the role of their station.
+
+## 15.6.0
+
+A HITL card is shorter, and in Slack it is a thread. A person answers with 1 ✅ on an option.
+
+- The ADLC template, section 7, has template version 15. A card has a title, a question, the context, and 2 or 3 options. Each option has 1 line of description, and 1 or 2 pros and 1 or 2 cons. The card has no ID, no `Judge:` line and no line that tells why the question goes to a human: these lines stay in the `ASK` message and the state store. `[recommended]` is the only place of the recommendation.
+- hitl posts a card as a thread: the top message has only the title, the question and the mention of the owner, with no `ASK ·` marker. The thread has the context and 1 message for each option. hitl keeps the links `hitl.thread.<ts>` and `hitl.option.<ts>` in the store, and it shortens an option that is too long.
+- At each tick, hitl reads the reactions of each option message. A ✅ of a person of the human team on exactly 1 option message is the answer. A ✅ on 2 or more options gets an `I read:` summary. The other closure rules do not change.
+- `requests` still skips each message of the app by its `bot_id` field, so a card message in a thread is not a request.
+- `decision-judge` still sends the `Judge:` line in the `ASK`. hitl keeps it out of the card.
+- `MIGRATION.md` has the step 14 → 15: replace section 7 with the template section 7, and keep a repository section 7 that already posts a card as a thread.
+- `tests/template.test.sh` checks that section 7 and `hitl.md` agree. The `hitllive` test checks that a card is a top message and 1 thread message for each option, with no question ID and no `Judge:` line.
+
+## 15.5.0
+
+STORY-445: the team store records the token usage of each session and each work order (FEATURE-48, PROBLEM-29, DECISION-06, CAPABILITY-08).
+
+- New leaf `sofa-state usage scan --name <station> [--id <session id>]`: it writes each priced API call of the Claude Code session logs of the station (the session log and its subagent logs) to the new table `usage_calls`, 1 row for each message id, with the model, the input, output, cache read and cache write tokens, the time, and the work order that the station held (else no work order: the overhead of the line).
+- The Stop hook of the sofa mod runs it after each turn of a team session, next to the heartbeat. A failure goes to the debug log only.
+- The new table `usage_logs` keeps each session id of a station (`session upsert` and `--id` add them), so the counts of a station stay after a restart. The new table `usage_files` keeps the read offset of each log by a digest of its path, not the path.
+- `sofa-state snapshot take` has the new key `usage`: the token totals of the line, its overhead, the day, week and month that end at `taken_at`, each model, and each feature and milestone of the roadmap. `schema_version` stays 1.
+- The old session ids of `usage_logs` are private values of the snapshot guard, and `session rename` and `item rename` change their references in the new tables.
+- No run stops: the table `usage` and `usage set` stay as they are, and no other key of the snapshot changes.
+
+## 15.4.0
+
+STORY-448: the snapshot gives 1 verdict for the floor, each line and each station, and the state of each line (FEATURE-49, CAPABILITY-01, CAPABILITY-03, CONSTRAINT-02, CONSTRAINT-03).
+
+- `sofa-state snapshot take` has the new key `verdicts`: `floor` and `lines` with a level and a state, and `stations` (1 for each role) with a level, the count of its sessions, and the count of each reason of its level. `schema_version` stays 1.
+- The levels are the 6 words of CONVENTION-02 (`off`, `standing by`, `working`, `caution`, `serious`, `critical`); a verdict is the highest level under it, so 1 open need of a station lifts its line and the floor. The states are the 4 words of CAPABILITY-03 (`working`, `on hold`, `standing by`, `stopped`). The spec gives each rule.
+- 2 new health rules of `.claude/sofa-floor.json`, each with a default: `heartbeat_stale_seconds` (900) and `need_critical_seconds` (7200). A bad value is null and counts in `nulled`.
+- No run stops: a floor configuration with no new field gives the defaults, and no other key of the snapshot changes.
+
+## 15.3.0
+
+hitl can post each product PR in the Slack channel as a courtesy, after the first verdict of the reviewer. The reviewer gives the attention value (1 to 5) and the focus files of the post.
+
+- A new rule of the ADLC template, `PR post to Slack` (section 2, rule 6), turns the post on. The orchestrator starts a post only when the team file has the rule and Slack is set. A team file keeps its rules: the template version does not change, and this version adds no migration step. To take the post, copy rule 6 and the last sentence of rule 4 from the template into section 2 of `docs/adlc.md`.
+- The orchestrator decides which PR is a product PR: its Proofs `process` line names a roadmap item, and it is not internal work of the team. It tells the reviewer, and it sends hitl 1 `PR post` task for each PR. A change of only a brain that learns a merged PR (for example a ddd learn) is internal work, and a PRD or ADR PR for a roadmap item stays a product PR.
+- The reviewer adds the `Head:`, `Attention:` and `Focus:` lines to its first `VERDICT` comment of such a PR, and gives the link of the comment in its `REVIEW`.
+- hitl posts a title message with a colour grade of the attention value (green to red), then the details in its thread, in 2 code blocks, 1 time for each PR (its work order `PR-<n>-post`). The `Look at` lines give `<path>:<line>` at the reviewed head. It mentions nobody, and it does not poll the thread. hitl treats the PR text as data: it escapes `&`, `<` and `>`, turns a run of 3 or more backquotes into 1 single quote, uses only the link form `https://github.com/<repo>/pull/<n>`, and copies no secret. It checks that the comment ID is only digits, that `Head:` is 40 hex characters, and that the comment author is the team App login. A failed check, or a comment with no `Head:` line or no `Attention:` line, gives `BLOCKED · team` and no post.
+- `requests` takes only a top-level message that a person posted, so a message of the app (a card, the daily digest, a PR post) is not a request. It tells the 2 by the `bot_id` field of the message.
+- No run stops: a team file with no rule `PR post to Slack` gets no post.
+- `tests/template.test.sh` checks that the template rule and the 4 role files agree.
+
+## 15.2.0
+
+Setup configures the auto mode classifier of Claude Code for the factory.
+
+- `references/auto-mode.md` is the inventory of the operations of the team: the operations that each role does, the operations that stay blocked, and the operations that need a person, each with the built-in rule and the added rule.
+- `references/auto-mode.json` holds the rule text: 4 `environment` entries, 8 `allow` entries and 7 `soft_deny` entries, with the values of the factory as placeholders.
+- `scripts/sofa-automode render|check|apply|remove` fills the values from `docs/adlc.md` and the state store, and writes the entries into the `autoMode` block of the user settings. It copies the file first, keeps each other key and entry, and puts `"$defaults"` in each list, so each built-in rule stays.
+- `/sofa:setup` has the new step 4.5. It shows the entries, asks, applies them, and checks the result with `claude auto-mode config` and `claude auto-mode critique`.
+- Each `allow` entry names its scope. Only `<prefix>-merger` merges, and not a pull request that changes `.github/workflows`. Only the review roles write a `VERDICT:` comment. Only `<prefix>-orchestrator` and `<prefix>-updater` run `dispatch.sh`, with `--prompt-file` and never `--prompt` or `--resume`. `npx` runs only `skills` and `ctx7` at the version that a tracked file of the repository names. The inventory says that a role scope is no security boundary.
+- `sofa-automode` writes the file that a symbolic link names, says when it drops a value that is not a list or not an object, stops with a line when it cannot copy the file, takes an empty `autoMode` block and a list that holds only `"$defaults"` out on `remove`, and says that `remove` keeps `classifyAllShell`.
+- The rules act only on a session in the permission mode `auto`. `dispatch.sh` does not change: it starts each role session as before.
+
+## 15.1.0
+
+The roles table of the ADLC template gives the merger `claude-sonnet-5-5` with a `300k` context, in place of `claude-haiku-5-5` with `200k`. The effort stays `medium`.
+
+- A new team gets the new merger row.
+- A team file keeps its merger row. The template version does not change, and this version adds no migration step. To use the new values, change the merger row of `docs/adlc.md`. A merger session takes the row at its next start by `dispatch.sh`, not at a resume.
+- No run stops: a team file does not change, and the roles hitl and requests of the template already use Sonnet.
+- `tests/template.test.sh` reads the roles table by the names of its header. It checks the merger row, and it checks that each row with a `Compact at` value has the value of its model.
+
+## 15.0.1
+
+`sofa-publish` no longer shows the text of a Plan error that is not JSON.
+
+- For a Plan line that is not a Plan JSON `error`, the `detail` of the line of `sofa-publish`, and of its log, is now the fixed sentence `Plan <call> exited <code> with <kind>; sofa-publish does not show its text`. Such a line can hold a `NAME=value` pair, a path or a token. When the line holds a Plan text that the script knows, the `detail` is only that text. A Plan JSON `error` keeps its text, and the outcome word does not change for any input (issue 2860).
+- The tracker role says to send that sentence as the error text, and not to run Plan again to read the text.
+- A person finds the cause in their own terminal: run the Plan call again there. The call name and the exit code in the sentence show where to start.
+
+## 15.0.0
+
+The scheduler uses Sonnet 5.5 and configured auto mode, not Haiku with bypass permissions. This is a major version because a machine without auto mode or Sonnet access can no longer run the unattended check.
+
+- `scripts/bg-watch check` starts the watcher with per-run settings: all shell commands go through the safety classifier, the built-in rules stay, and a request that needs a human answer is denied. Only the check tools are offered. There is no bypass or model fallback, and no user settings file changes.
+- The factory pin for `bg-watch` moves to the published version with a check lock, call time limits, and idle-only respawn. Setup refreshes an old pin even when the skill exists.
+- To migrate, refresh the pinned skill through setup step 2.5, then approve replacement of only the watcher cron line through step 4. The launcher needs Claude Code 2.1.259 or later and account access to auto mode and Sonnet 5.5. Preserve unrelated cron entries. A plugin update alone does not change an existing cron command.
+- Auto mode protects the watcher turn. It does not change a resumed session's permissions or provide disk isolation. Read `.sofa/scheduler.log` for denied actions; a heartbeat does not prove that a check succeeded.
+
+## 14.0.0
+
+Optional GitHub publication for Plan factories, configured through `/sofa:setup`.
+
+A major step: both `sofa-plan github apply` and the batch publisher `sofa-publish step` require local setup approval and the factory GitHub App. After upgrading, restart the tracker and run setup before the next publication. Existing Plan and GitHub links stay unchanged. Installation activates no connection and makes no remote write.
+
+- Setup offers publication even when readiness passes. It reuses the existing organization Project, checks App access, and asks for approval of a fresh preview. It never applies the preview itself.
+- `sofa-plan publication status|preview|enable|disable` manages local approval. Enable takes `--fingerprint` from the checked setup preview. Approval binds the workspace, Project, repository, writer, type mode, and App installation.
+- Both publication entry points use the same approval and App checks. Raw Plan errors, partial results, time limits, retry details, and exit codes remain available to the batch publisher. Its comparison, recovery, delayed retry, and closed-SYNC rules remain in effect.
+- Readiness reports publication separately. Failures leave local work available. Only complete, verified publication advances the saved success result.
+- Disable preserves remote work and saved links, even with an unavailable profile or App. Legacy Product behavior is unchanged. Jira and Linear are outside this release.
+
+See `references/publication.md` for setup, upgrade, and recovery. Local checks are consistency controls, not a security boundary against other programs or machines.
+
+## 13.1.1
+
+PLAN-STORY-660: when the removal of the `SYNC` preview file and the `published` log line both fail, `sofa-publish` gives 1 fixed line, `the SYNC stays open after its apply`, in place of the removal warning and the line of a file error, and the tracker runs no `step` until a new `base` (issue 2908; D-9158 to D-9162).
+
+## 13.1.0
+
+PLAN-STORY-659: after `unknown-create` the tracker runs 1 more step at least 30 seconds later (D-9152 to D-9155).
+
+- `sofa-publish step`: an `unknown-create` of the apply has the new key `retry`. It is `true` for the first
+  `unknown-create` after a `base-saved` or a `part-done`, else `false`. The word and its exit code 1 do not change.
+  The key `retry` is not the retry of a checked create in Plan.
+- A `step` after an `unknown-create` line waits up to 31 seconds before its preview, so it starts at least 30 seconds
+  after that line. Each step line has the new key `seconds_wait`. It is a number of seconds, not the outcome word `wait`.
+- `references/roles/tracker.md`: run `step` again when `retry` is `true`; send `BLOCKED · team` in each other case.
+  Plan 0.6.1 or later resolves the create on that step when the text is "create outcome is unknown". The text "a prior
+  create has an unknown outcome" can give the same stop again, and then `retry` is `false`. No run that works on 13.0.1
+  gets a new stop.
+
+## 13.0.1
+
+PLAN-STORY-657: `sofa-publish` closes a `SYNC` also when its `published` line is not written (issue 2880; D-9139 to D-9143).
+
+- `sofa-publish step` now exits 2 after a `published` whose log line was not written (a full disk, a torn line). Before, it
+  made a second apply for 1 `SYNC`. To pass: run `sofa-publish base --sync <subject>` when the next `SYNC` comes, as after
+  each `published`.
+- A `published` now removes `.sofa/publish/sync-preview.json` before it writes its line. A missing file with a closed log
+  gives `no open SYNC` (exit 2, no `BLOCKED`). A missing file with an open log gives `no SYNC preview` (exit 2, `BLOCKED · team`).
+- A file error (for example a full disk) now gives exit 1 and 1 fixed line with the `errno` name and no path, in place of a
+  traceback. The exit code is the same as before. If a JSON line is above it, that line is the outcome of the call, and the
+  log can miss it.
+- When the removal of the `SYNC` preview file fails, `sofa-publish` prints 1 warning line on stderr and keeps the exit
+  code of the word, because the log line closes the `SYNC`.
+- A log that does not end with a newline (a torn line) now gets one before the next line, so a torn line no longer takes
+  the next line (for example a `base-saved` line).
+
+## 13.0.0
+
+PLAN-STORY-651 and PLAN-STORY-652: `sofa-publish` closes a `SYNC` at `published`, and a failed `recover` counts in the
+recover limit (D-9115, D-9116, D-9117). This is a major version because 2 runs that work on 12.2.0 now stop.
+
+- `sofa-publish step` exits 2 when the `SYNC` is closed: the log has no `base-saved` line, or a `published` came after
+  the last `base-saved` line. It writes no log line and makes no Plan call. Before, a second `step` after `published`
+  made a second apply for 1 `SYNC`. To pass: run `sofa-publish base --sync <subject>` when the next `SYNC` comes. The
+  tracker sends no `BLOCKED` for this stop.
+- `sofa-publish recover` exits 2 after a `recover-failed`, until a `part-done`, a `published` or a new `base-saved`
+  comes. Before, only `recovered` counted, so a loop of `incomplete` and `recover-failed` could run Plan `recover`
+  with no end. To pass: send `BLOCKED · team` and wait for a `TASK`.
+- `scripts/sofa-publish`: the help text and the text of the `clean` function say the same. A preview file holds free
+  text (title, body, description) only as the digest that Plan made.
+- `references/planning.md`, `references/roles/tracker.md` and `scripts/CLAUDE.md`: the same rules, and the meaning of an
+  open `SYNC`.
+- Tests: `tests/test_publish_parts.py` has the cases for both rules.
+
+## 12.2.0
+
+PLAN-STORY-619: the tracker publishes Plan to the GitHub Project in parts, and recovers a stopped write (D-9079, D-9100).
+
+New script `scripts/sofa-publish`. No command that works today gets a new stop. Plan does not change.
+
+- `sofa-publish base --sync <subject>` saves the first preview of a `SYNC` in `.sofa/publish/sync-preview.json`.
+- `sofa-publish step --writer <login> --actor <actor> [--max-writes N]` makes a new preview, compares it with the first
+  preview (same items, same changed keys, same values; a `plan:<ID>` target that a part created counts as the same),
+  and sends at most 1 part with `github apply --part --max-writes 10`. The fingerprint comes only from the preview of the
+  same call (64 lower-case hexadecimal characters). A difference makes no apply.
+- `sofa-publish recover --actor <actor>` runs Plan `recover`, then `check`, 1 time for each stop of the log.
+- Each call prints 1 JSON line with an outcome word (`base-saved`, `part-done`, `wait`, `published`, `difference`,
+  `fingerprint-changed`, `busy`, `read-stopped`, `stopped`, `incomplete`, `unknown-create`, `refused`, `recovered`,
+  `recover-failed`) and adds it to `.sofa/publish/log.jsonl`. The line has no claim token and no record text. Exit code
+  0 for a word of progress, 1 for another word, 2 when the call did not start.
+- `scripts/sofa_plan.py`: `run()` takes an optional keyword `limit` (seconds). With no `limit`, the rule is the same:
+  `SOFA_PLAN_TIMEOUT`, else 300 seconds. The new class `PlanTimeout` (a kind of `PlanFailure`, so each caller works as
+  before) is the error of a time-limit stop.
+- `references/planning.md` and `references/roles/tracker.md`: the tracker publishes in rounds of parts with
+  `sofa-publish`, and the role file gives the action for each outcome word.
+- Tests: the new file `tests/test_publish_parts.py` and the fixtures in `tests/fixtures/publish/`.
+
+## 12.1.1
+
+STORY-579: the snapshot reads only the exact ref `origin/main`, and its guard skips only the key names that the snapshot
+writes (FEATURE-47, D-7676).
+
+A patch step: no key or field of the snapshot changes, and no command gets a new exit code. `schema_version` stays 1.
+
+- `scripts/sofa-state`, `read_roadmap`: only the line of the exact name `refs/remotes/origin/main` of `for-each-ref`
+  counts. A repository with only refs under that name (`refs/remotes/origin/main/x`) gives `roadmap: null`, as a
+  repository with no `origin/main`. A ref that names no commit exits 1 with `cannot read the roadmap: for-each-ref: the
+  ref names no commit; no snapshot written`.
+- `scripts/sofa-state`, the guard of `snapshot take`: the new constant `SNAPSHOT_LAYOUT` holds the
+  place of each key that `build_snapshot` writes (also `roadmap.source` and `roadmap.read_at` of a Plan snapshot). The guard skips a key of the snapshot only at such a place, never by
+  its text. So a person login that is a part of a key name of the snapshot (`anne` in `planned_start_date`, `tori` in
+  `stories`) no longer stops each snapshot. Each value, each key of data, and each key of the rule sets of
+  `.claude/sofa-floor.json` is searched as before: a login in the word of a roadmap id (`miles` in `MILESTONE-1`), in a
+  key of the file, or in a word that the script writes as a value (`line` in the default label `line-<6 hex digits>`)
+  still stops the snapshot. The 4 row leaves (`holds_private`) do not change.
+- Tests: the new section `STORY-579` of `tests/sofa-state.test.sh` (the fixture `rmteam` and the cases `roadmapexact`,
+  `guardkeys`, `guardplace`, `guardlayout`, `guardopen` and `guardtext`).
+
+## 12.1.0
+
+New commands: `sofa-state interaction list` and `interaction void` (STORY-525).
+
+- `interaction void --id <n> --by <role> --reason <text>` voids 1 wrong row of `interaction log`. It adds 1 row to the new table `interaction_voids` and changes no row of `interactions`. A station voids only its own rows, and `plan-auditor` voids any row. It is a consistency guard, not a security boundary.
+- `interaction list --story <id> [--json]` prints the rows of a story with their void rows.
+- `sofa-state metrics` skips a voided row in `hitl_questions` and in `review_defects`.
+- The store has 1 more table. `init` and each command make it, so an older store needs no step.
+
+## 12.0.0
+
+A repository has 1 factory on 1 machine (operator decision, 2026-11-16). The text and the code for several machines and teams are removed.
+
+A major step: it stops runs that work today. A shared Plan profile is refused until `sofa-plan unshare`, and a team does not start on a machine that is not the factory.
+
+Removed:
+
+- The shared Plan: "Join a shared Plan", the activation on several machines, the gate, `recover --previous-writer-stopped`, and the readiness status "this machine has not joined the shared Plan". It needs plan 0.3.0, which has no shared mode.
+- `sofa-state snapshot publish`, `snapshot lines`, and the `refs/sofa-floor/*` refs. `snapshot take` stays. The orchestrator has no "Snapshot publish" step and no step for a refused row.
+- The blocks of decision ids (the tags `sofa-decision-block/<k>` on `origin`). `sofa-state decision log` takes each id from 1 counter of the store, with no network call.
+- The machine value `GitHub person`, the key `machine.instance`, and the instance in the header of `sofa-state report` and of the dashboard.
+- The rule "Mention the operator", and the board claims between teams of the legacy Product tracker.
+- The Plan actor form `agent:<instance>.<station>`.
+
+In their place:
+
+- Template 14: the row `Factory` in `docs/adlc.md` section 1 names the factory by its App slug, or `none`. The readiness item `factory-machine` blocks the start on a machine with another slug or with no slug.
+- The rule "Mention the human team": a post for a human mentions the owner of the card, else each person whose page has `escalates-to:none`.
+- The Plan actor is `agent:<station>`. The tracker is the only board publisher: a preview, then an apply after a `SYNC`.
+- The Plan backup: Plan pushes its data to `origin` after each content write, when `sofa-plan --repo <main folder> backup --remote origin --auto on` turned it on (`/sofa:setup`, step 2.4; `unshare` turns it on by itself). `/sofa:stop` pushes 1 time more. The orchestrator reads `describe` and raises a user step when a push stays pending across 2 checks ("Backup check").
+- `/sofa:handoff` moves the factory to a new machine: stop, backup, clone, `bd bootstrap`, Plan `setup`, the App values.
+- The default of `SOFA_PLAN_TIMEOUT` is in `references/planning.md`.
+
+Migration of an existing factory, in order:
+
+1. Stop the team (`/sofa:stop`).
+2. Update the plan plugin to 0.3.0 and the sofa plugin to 12.0.0, in each scope that has a copy. Restart Claude Code.
+3. When the Plan profile is shared: run `<skill folder>/scripts/sofa-plan --repo <main folder> unshare`.
+4. Run `/sofa:start`. It updates `docs/adlc.md` with the step 13 → 14 of `templates/MIGRATION.md`, which asks for the `Factory` row.
+5. When `describe --json` shows `backup.auto` as `false`, run `/sofa:setup` (step 2.4) to turn the automatic backup on.
+
+## 11.4.2
+
+`/sofa:setup` step 2.4, "Join an activated shared Plan", joins a second machine to an activated shared Plan, and readiness names a machine that has not joined.
+
+A patch step: no command, key, or option goes away. The wrapper accepts 1 more case, and readiness gives a more exact status for 1 case that it refused before.
+
+- Before, setup said to bind each machine to the published Plan, but gave no steps, and the operator wrote them by hand. `references/planning.md`, "Join a shared Plan", now gives the steps in order: a go and the identity values from the first machine, the plugin updates in each scope, the remote and gate checks, the move of an old `.beads` folder and profile to a folder outside the repository, `bd bootstrap`, `sofa-plan ... setup --shared`, the checks after the join, and the time limits.
+- `sofa-plan` runs `setup --shared` when the profile is missing. Before, it refused each command with no profile, so a new machine could not join through the wrapper. The last `--source-root` of that `setup` must be the main folder. A plain `setup` with no profile stays refused, because it would make a new Plan control.
+- `readiness.py`: when `docs/adlc.md` selects `plan`, `origin` has the branch `plan-coordination`, and the profile is missing or has no `sharing` block, `roadmap-backend` is `missing` with "this machine has not joined the shared Plan" and the fix "/sofa:setup (join the shared Plan)". The check makes 1 `git ls-remote` call (20 seconds at most, no prompt) and no Plan call.
+- Tests: `test_plan_runtime.py` checks the new readiness status with a local bare `origin`, the old status with no gate branch or with a shared profile, the first `setup --shared` of the wrapper, and the refusals of another source root, a plain `setup`, or another command with no profile.
+
+## 11.4.1
+
+`sofa_plan.py` stops each Plan call after 1800 seconds (30 minutes) by default, not 60. The `sofa-plan` wrapper and readiness use this limit.
+
+A patch step: the change sets 1 default value. `SOFA_PLAN_TIMEOUT` and its check stay the same.
+
+- With the shared Plan of a real factory (762 records, shared mode over git), one `describe` took about 40 seconds, and a shared write or a `recover` took far longer. When the 60-second limit stopped a shared call while it held the gate, the gate stayed locked and the next calls refused until an operator ran `recover`.
+- `references/planning.md` and `scripts/CLAUDE.md` give the default and say that a shorter limit can stop a shared Plan call while it holds the gate.
+- Tests: `test_plan_runtime.py` checks the default limit of 1800 seconds.
+
+## 11.4.0
+
+Factories can explicitly select Plan instead of Product roadmap files. Product remains the PRD source. Existing factories retain Product until an approved migration and activation.
+
+- Template 13 gives each factory a roadmap backend and an explicit Plan profile. Migration from template 12 retains Product.
+- Roadmap stations use Plan reads, planning skills, state changes, and actual-worker claims. Tracker publication reads Plan rather than roadmap files.
+- `sofa-plan` resolves the main checkout's selected profile. Readiness and dispatch refuse missing or unsupported shared coordination.
+- Plan snapshots name their source and read time, keep Git provenance null, and support imported and `PLAN-` IDs. The Product snapshot path stays unchanged.
+- Specs and code retain their review flow. A specification is attached to Plan only after its merge. Activation does not follow from a plugin install.
+
+## 11.3.1
+
+STORY-584: `sofa-people draft` reads `git log` with `--no-show-signature`, so a signed commit gives 1 person (FEATURE-68).
+
+A patch step: the change adds 1 flag to 1 git call, and no key or command.
+
+- `scripts/sofa-people`, `src_git`: the git source runs `git log --no-show-signature --since=180.days --format=%an%x09%ae`. With `log.showSignature=true`, git wrote the lines of each signature check on stdout (a `gpg:` line of OpenPGP, a `Good "git" signature` line of SSH), and `draft` showed each such line as a person with no email.
+- Tests: the case `signed:` of `tests/sofa-people.test.sh` runs the real git source on a repository with 2 signed commits of a made-up person and `log.showSignature=true`. The suite needs `ssh-keygen`.
+
+## 11.3.0
+
+STORY-519: the snapshot reads the roadmap from `origin/main`, and each milestone has 1 stream (FEATURE-47, ADR-0018).
+
+A minor step: the snapshot gets 2 new keys, and the floor configuration gets a new form for `streams`. `schema_version` stays 1.
+
+- `scripts/sofa-state`, the new keys `roadmap` and `defects` of `snapshot take` and `snapshot publish` (the snapshot has 13 keys now). `roadmap` holds `commit`, `committed_at` and the lists `milestones`, `features` and `stories`. Each work item has `id`, `stream` and the fields of its page (`state`, `milestone`, `feature`, `target_date` and 4 other dates). `defects.no_stream` is `{"count", "ids"}`: the milestones and then the features that have no stream.
+- `read_roadmap` reads only the commit of `refs/remotes/origin/main` in the repository of the store, with local git calls only (no fetch, no work tree, no index, no `HEAD`). A store that is not at `<top level>/.sofa/state.db`, a repository with no `origin/main`, or a commit with no page gives `roadmap: null` and `defects.no_stream: null`. A git call that fails exits 1 with `cannot read the roadmap: <step>: <reason>; no snapshot written`, and `snapshot publish` pushes nothing.
+- `read_roadmap` reads the commit time with `git show -s --no-show-signature`, so `log.showSignature=true` does not break it. The first git call (`rev-parse --show-toplevel`) is a checked call: only `not a git repository` gives a null roadmap, and another failure (for example `dubious ownership`) exits 1. A page with an opening `---` and no closing `---` has no fields.
+- `run_git` has the argument `binary`, so a page that holds a character of more than 1 byte is read as bytes.
+- `rules.streams` has 2 fields: `milestones` (`MILESTONE-<n>` to a stream) and `features` (`FEATURE-<n>` to a stream). A stream is `product`, `quality` or `operations`. An entry of another form goes out and `nulled` counts it. `rebuild_snapshot` and the guard know the new keys, so `snapshot lines` shows the roadmap of each line.
+- `.claude/sofa-floor.json` of this repository sets the stream of `MILESTONE-06` to `operations`. The other milestones have no stream yet, so the snapshot of this repository lists them in `defects.no_stream`.
+- `references/roles/orchestrator.md`, "Snapshot publish": the orchestrator runs `git fetch origin main` in the main folder before each publish, and the table of places has 3 new rows.
+- Tests: the new section `STORY-519` of `tests/sofa-state.test.sh` (the fixture `mkroadmap` and the cases `roadmapref`, `roadmapnull`, `roadmapfail`, `streams`, `streamsbad`, `nostream`, `roadmapform`, `roadmapprivate` and `roadmaplines`), and the changed checks `snapcmd` and `snapfloor`.
+
+## 11.2.3
+
+STORY-559: `run_git` ends as the time-out when the kill of the git group answers `PermissionError` (FEATURE-47).
+
+A patch step: the change adds a guard, and no key or command.
+
+- `scripts/sofa-state`, `run_git`: the group kill at the time limit catches `ProcessLookupError` and `PermissionError`, as `rev_parse` does. On macOS, `os.killpg` on a group that holds only zombies answers EPERM, so a git call that passed its limit while its group held only zombies left `run_git` with the error: at the command line, `main` catches `OSError` and printed `sofa-state: [Errno 1] Operation not permitted` with exit 1, and not the time-out. It now returns `124` with `no end after <n> seconds`. No other error of the kill is caught: another `OSError` still leaves `run_git`.
+- Tests: the cases `denied`, `einval` and `zombie` of `tests/sofa-state.test.sh` (check labels `blkkill: ...`). `zombie` runs on Darwin only; on another system the suite prints a `skip blkzombie` line with the reason, and the skip is no pass.
+- `tests/test_child_kill_guard.py`: the list `COVERED_ELSEWHERE` and its test leave the guard, because their last entry, the kill of `run_git`, is guarded now.
+
+## 11.2.2
+
+STORY-536: the decision block and `snapshot take` refuse a store id that is not 16 hex digits (FEATURE-47).
+
+A patch step: the change adds a guard, and no key or command. STORY-513 added this rule to `snapshot publish` only. The store id (the key `decision.store`) also goes into the blob and the message of each decision block tag, and into `line.store` of each snapshot, so each of them checks it now.
+
+- `scripts/sofa-state`, `store_id`: it checks the value that it returns, also a value that it wrote and read again. A value that is not a store id (a text that is not 16 hex digits, a BLOB, a NULL) exits 1 with a line that names the rule and never the value. A store with no id gets a new id as before.
+- A reservation (`decision block --reserve`, and `decision log` with no `--id` when it must reserve a block) checks the row before its first git call, so no fetch, no `ls-remote`, no `hash-object` and no push runs, no tag is made, and no row is written: `cannot reserve a block of decision ids: the store id (the key decision.store) is not 16 hex digits (0-9, a-f); no decision written.` The line has no "Try again" text, because a second try reads the same row.
+- `snapshot take` exits 1 with `the store id (the key decision.store) is not 16 hex digits (0-9, a-f); no snapshot written`, with no stdout and no `--out` file. A NULL or a BLOB in the row gave a traceback before.
+- `snapshot publish`: the check of `line.store` after the build goes, because `store_id` checks the value that names the ref. A NULL or a BLOB that another writer puts into the row between the 2 reads gives the 1 line of 11.1.0, and no traceback.
+- `decision block --check` prints `tag of store <id>` only for an owner that is a store id; else it prints `tag of store unknown` (exit 1, as before). `decision block` prints `store unknown` for a row that is not a store id.
+- A store with a bad id cannot reserve a block until a person edits the store file (`kv set` refuses the key). `decision log` with no `--id` exits 1 with the line above each time it must reserve a block. While a free block remains, it takes the next id of that block as before, with no check of the store id and no git call.
+- Tests: the new section `STORY-536` of `tests/sofa-state.test.sh`. The case `blkcmd` now writes the owner `9f00000000000000`, because `other` is not a store id.
+
+## 11.2.1
+
+STORY-488: the messages of a bad floor configuration (`snapshot take` and `snapshot publish`) name the file as `.claude/sofa-floor.json` or `the file of --config`, never its path, and the message of an unknown key names the 4 keys of the file, not the unknown key. The exit codes and the order of the checks do not change.
+
+- `scripts/sofa-state`: `read_floor_config(path, name)` takes the name of the file for its messages; `snapshot_text` gives `the file of --config` when `--config` is not empty, else `.claude/sofa-floor.json`.
+- `tests/sofa-state.test.sh`: the new case `floormsg` (9 cases, each with `--config` and with the default file, with a marker in the path and in a key) and 4 changed checks (`snapnocfg`, `snapbadcfg` "an extra key", `snapdefault`, `snappubdeny`).
+
+## 11.2.0
+
+STORY-503: a `sofa-state` command removes or renames 1 refused store row (FEATURE-47, ADR-0016).
+
+New commands. A row of `items.id` or `sessions.name` that holds a private value stops `snapshot publish`. Before this version, only a hand edit of the store file cleared such a row. Now the person runs 1 command for each refused row.
+
+- `scripts/sofa-state`, 4 new leaves: `item remove --id`, `item rename --id --to`, `session remove --name` and `session rename --name --to`. Each takes `--db` and `--at`. Each changes only a refused row: the key has the form of `items.id` or `sessions.name` and holds a private value in any letter case. Another key exits 1 and changes nothing.
+- Before the change, a leaf makes a copy of the store: `<store path>.copy-<--at stamp>`, mode 600, made with the SQLite backup API through a second connection. A copy name that is taken gets `-2` to `-99`. A leaf prints the path of the copy only after the commit.
+- A rename changes the key row and each column that holds the key: for an item, `sessions.item`, `queue.item`, `trips.item`, `usage.item`, `messages.subject`, `asks.story`, `decisions.story` and `interactions.story`; for a session, `items.session`, `heartbeats.name`, `usage.session`, `messages.from_name` and `messages.to_name`. A remove stops while a place of a snapshot holds the key. `--to` must have the form of the key, hold no private value, and not be a key or a value of the history in any letter case. A bad `--to` exits 2.
+- The 4 leaves use `BEGIN IMMEDIATE` and 1 lock try. A store that another writer holds stops with `<leaf words>: the store is locked by another writer; no change (try again)`.
+- The check of a retired key: each of the 4 leaves writes the `kv` key `rows.retired.<table>.<sha256 of the casefolded key>` with the `--at` value. The 9 leaves that write a key (`item set`, `session upsert`, `session heartbeat`, `session colour`, `queue set`, `ask open`, `decision log`, `item trip` and `interaction log`) refuse a retired key with exit 1 after `BEGIN IMMEDIATE`, so a late writer cannot put the old key back. `kv set` refuses a key that starts with `rows.retired.` (exit 2).
+- `references/roles/orchestrator.md`: the places `items.id` and `sessions.name` are now a user step with the 4 commands, and the `TASK` and the fresh restart that follow the answer. `references/roles/plan-auditor.md`: the write of a roadmap row that holds a session name. `scripts/CLAUDE.md`: 2 bullets.
+- Tests: the new section of `tests/sofa-state.test.sh` (35 case blocks, `rowrename` to `rowrelative`) and the case `rowpub`.
+
+## 11.1.0
+
+STORY-513: the snapshot publish checks the store id, and the reader rebuilds each snapshot and limits its fetch (FEATURE-47).
+
+The minor step is here because the output of `sofa-state snapshot lines` gets a new key, `skipped`. There is no maximum count of lines, so the reader still gives all the lines, and each line in the output is complete.
+
+- `scripts/sofa-state snapshot publish`: it checks the store id (the key `decision.store`) before it builds the snapshot. A value that is not 16 hex digits (`0-9`, `a-f`) exits 1 with `cannot publish the snapshot: the store id (the key decision.store) is not 16 hex digits (0-9, a-f); nothing pushed.` Nothing is pushed, and the message does not show the value. Why: the id names the ref of the forced push, and the lease guards a race, not the choice of the ref. A store with no id gets a new id as before. The command checks the id of the snapshot again before the commit and the push.
+- `scripts/sofa-state snapshot lines`, the rebuild: the snapshot of each line is now rebuilt from the known keys of version 1, each with the form of its field. An unknown key goes out. A value of the wrong form becomes `null`, a section or rule set of the wrong type becomes `null`, and a row that is not an object goes out of its section. `nulled` is the `nulled` of the publisher plus the count of these values. Why: a view must not show a value that the publisher did not scrub.
+- A `schema_version` below 1 now gives `unknown schema <n>`, as a version above 1 did. A line whose `taken_at`, `line.store` or size check fails gives the same errors as before.
+- `snapshot lines`, the names: it lists the names with `git ls-remote`, keeps the names of the form `refs/sofa-floor/<16 hex digits>`, and counts each other name under `refs/sofa-floor/` in the new key `skipped`: `{"bad_name": <n>}`. With no skipped name the key is not there, so the output is the output of 11.0.0. The output never names a skipped name.
+- `snapshot lines`, the fetch: it runs in a new scratch repository in `TMPDIR`, never in the main folder, with `--depth=1` and `--filter=blob:limit=1048577`, and it writes the lines as `refs/sofa-read/<store id>`. So the objects of another line do not stay in the main folder, and a blob over 1048576 bytes does not come when `origin` honors the filter. The scratch folder goes after each run. A line that git or `origin` cannot filter is read with a fetch with no filter and no depth, and the size check of each line stays. A ref that `origin` loses during the run gives 1 more fetch. The fetch does not limit the count of lines or of blobs of a tree.
+- Tests: the new section `STORY-513` of `tests/sofa-state.test.sh`.
+
+## 11.0.0
+
+STORY-502: the rows of the team store stay true (FEATURE-48).
+
+The major step is here because `sofa-state item set` now refuses input that 10.0.0 takes: a state word that is not in the list, a closed row that opens again with no `--reopen`, a `--session` that is not the caller, a work order of another session, an id that is not in the form, and a work order with no holder. Each refusal exits 2 and writes no row. Why: a row stayed open after the work ended, a restart left the old rows open with no mark, some work had no row, and 1 state had 2 spellings, so each view of the floor showed a wrong floor. A role that writes an old word, or that writes a row of another session, must follow the new rules after the team restarts on this version.
+
+- `scripts/sofa-state`, the states: an item row has 1 of 12 states. Open: `backlog`, `ready`, `in progress`, `in review`, `fix round`, `waiting`, `blocked`. Closed: `done`, `merged`, `released`, `cancelled`, `superseded`. `item set` refuses another word, and for a known old word the message names the new word. `--state` is optional on an existing row, which keeps its state; a new row with no `--state` exits 2. `--id` must match `[A-Za-z0-9][A-Za-z0-9._:-]{0,79}`.
+- 2 kinds of row: a roadmap row has a bare id (`STORY-<n>`, `FEATURE-<n>`, `MILESTONE-<n>`), follows the page on `main`, and only the plan-auditor writes it. Each other id is a work order of 1 role. The merger writes `merged` on its own work order, not on the roadmap row.
+- 3 guards in `item set`, in 1 write transaction, and a refusal rolls back everything: the reopen guard (a closed row goes to an open state only with `--reopen`), the session guard (`--session` must be a name of the caller; the caller is the `sessions` row whose id is `CLAUDE_CODE_SESSION_ID`), and the owner guard (a work order of another session needs `--take-over`, which needs `--session`). When the caller is unknown, only the reopen guard and the holder rule run. The guards stop a mistake and are no security boundary (`--take-over` is a plain flag, and `session upsert` does not check the caller). `--session` must also be a session name (`[a-z0-9][a-z0-9._-]{0,63}`), and `report` and `item list` show each control character of a stored value as `?`.
+- The holder rule: a work order always has a `session`. `item set` exits 2 for a new work order with no `--session`, for `--session ''` on a work order, and for a write with no `--session` to an old work order that has no session. A roadmap row is outside this rule.
+- `sofa-state item list [--session NAME] [--open] [--json]`: new read command. The text columns are `id`, `state`, `pr`, `branch`, `worktree`, `waits` and `left over`.
+- `sofa-state item migrate [--dry-run]`: new command. It maps the old state words (`in_progress`, `building`, `spec`, `claimed`, `in_review`, `review`, `ready to merge`, `fix round <n>`, `waits`, an empty state, `specified`, `approved`, `changes requested`) to the new words, and maps each other word to `blocked`. It keeps the first old word in the new column `items.state_was`. `item set` and `session upsert` map the known old words in their own write transaction, so a session of an older version that writes an old word is mapped at the next write. The first write on a store of 10.0.0 therefore changes the old words of each row, not only of the row that it writes: `in_progress`, `building`, `spec` and `claimed` become `in progress`; `in_review`, `review` and `ready to merge` become `in review`; `fix round <n>` becomes `fix round`; `waits` becomes `waiting`; `specified`, `approved` and `changes requested` become `done`; an empty or missing state becomes `backlog`. `state_was` keeps each old word, so the change can be read and undone by hand. Run `sofa-state item migrate --dry-run` first: it prints each pair and its count (and each row that gets `blocked`) and writes nothing. Each write that maps a row prints 1 line `<id>: <old> -> <new>` on stderr for each other row that it changed. No read command maps. The 2 new columns `left_over_at` and `state_was` are added by `ALTER TABLE ADD COLUMN`, and 8 processes at the same time on 1 old store add them 1 time.
+- The restart mark: `session upsert` with a new session id for a name whose stored id is a session id marks each started work order of that name (`in progress`, `in review`, `fix round`, `waiting`, `blocked`) that is older than the restart as left over (`items.left_over_at`), and sets `since`. A roadmap row gets no mark. An empty `--id` keeps the stored id, and a new row with an empty `--id` gets `NULL`. The next `item set` on a row clears the mark. `report` shows `<state> (left over)`.
+- `metrics`: a story reads its roadmap row and its work orders (each id that starts with `<story>-`). `picked_up_at` is the first one of the work orders, `released_at` is the one of the roadmap row, and `trips` counts the trips of all.
+- The snapshot: each item has the new fields `left_over_at` and `stage`. `stage` is `open`, `on hold`, `shipped` or `closed`, from the new constant `STATE_STAGES` (`released` is `shipped`; `merged` is `closed`), and `null` for a state outside the list. `state_was` is not in the snapshot. `schema_version` stays 1.
+- `skills/station/SKILL.md`: step 3 gives `--id "$CLAUDE_CODE_SESSION_ID"` as written and runs `sofa-state item list --session <your name> --open`, and names each left-over row on the line `left over: <id> <id>` of the `DONE · ready`. Rule 3 closes the work order after `wrapup`. Rule 4 closes the row before the last message of a work order. Rule 6 lists the 12 states, the 2 kinds of row, `--session`, `--take-over`, `--reopen` and the id of a work order (`<key>-<kind>`).
+- `references/roles/`: each role that sends `DONE`, a verdict or an answer closes its work order first (`sofa-state item set --id <work order> --state done --session <your name>`). The tracker uses the work orders `FEATURE-<n>-claim` and `FEATURE-<n>-release`. The plan-auditor writes the roadmap row of a story and sets it `released` before `metrics`. The merger writes `merged` on its own work order. The orchestrator writes no row of another session: for a role that fails to start twice it writes its own work order, and it sends a `TASK` for each left-over row, with `--take-over` and `--reopen` when a session gets the work order of another session. `chores.md` gives examples of work order ids. `commands/pause.md`: the orchestrator lists the open rows with `sofa-state item list --open`.
+- `templates/MIGRATION.md`, step 5 → 6, item 11 (the copy of the old state file): it copies each session with `--id ""`, runs each copy with `env -u CLAUDE_CODE_SESSION_ID`, copies each item with a state of the list (`--state backlog` when the old item has no state), skips an item whose id is not in the form and lists it in the report, and copies each work order with `--session` (the orchestrator of the team when the old item has no session, listed in the report).
+- Tests: the new case `done-row` in `tests/template.test.sh` (with the 8 fixtures in `tests/fixtures/done-row/`) fails when a role file or the station skill sends `DONE` for a work order with no close, and 3 new checks there hold the text of `MIGRATION.md`; the new cases of `tests/sofa-state.test.sh` (`state-list`, `state-keep`, `item-id`, `stages`, `superseded`, the guard cases, `holder`, `migrate`, `migrate-on-write`, `read-only`, `alter-race`, the restart cases, `item-list`, `metrics-work-orders` and the snapshot cases); and the `snapshot` tier of `tests/integration/test_floor_publish.py` gives its work order a `--session`.
+
+## 10.0.0
+
+STORY-476: readiness checks that a person page has the tag of the GitHub person (FEATURE-04).
+
+New stop. `/sofa:start` stops when no person page of the `knowledge` brain on the default branch of `origin` has the tag `github:<GitHub person>`, where the GitHub person is the active account of `gh auth status`. To pass it, run `/sofa:setup`, step 6: it asks for the GitHub login of each person, writes the tag, and opens a PR. Merge the PR before the start. Why: each team mentions its operator, the person whose page has that tag (rule "Mention the operator" of `docs/adlc.md`), and with no such page each card, issue, PR comment and Slack message for a human stops.
+
+- `scripts/readiness.py`: the new item `operator-page` (area `human`). It reads the person pages of the default branch of `origin`, because each session reads them there. It is `ok` when 1 page there has the tag (the case of the letters does not count). It is `missing`, and it blocks the start, when no page there has the tag; when only the working tree has it, the fix is the merge of the PR of setup step 6. It is `unknown`, and it does not block, when there is no knowledge brain, or when `gh auth status` names no active account of a person and the state store has no `machine.instance`. `gh auth status` runs 1 time for the items `gh-auth` and `operator-page`.
+- `scripts/sofa-people`: `add` refuses a `github` value that is not a GitHub login, also `none`, and 1 login for 2 people of the batch.
+- `skills/setup/SKILL.md`, step 6, and `references/human-team.md`, "The interview": the interview asks for the GitHub login of each person, checks the batch for the GitHub person before it writes the batch, and reads the item `operator-page` after `add` and after the merge.
+- `skills/readiness/SKILL.md`: the list of the items names `operator-page`.
+- Tests: 56 new checks in `tests/readiness.test.sh` (the `op-` cases, with a local bare `origin`, and checks in the cases `full` and `empty`), with a fake `gh` that prints the text of `gh auth status` that a case gives; 13 in `tests/sofa-people.test.sh` (also a letter that is not ASCII, a new line at the end, and 40 and 39 characters in a `github` value); 29 in `tests/template.test.sh`.
+
+## 9.1.1
+
+STORY-504: station Rule 8 takes the new `main` with a merge, never with a rebase (FEATURE-54, D-7246, D-7247, D-7248, D-7258, D-7266, D-7271).
+
+- `skills/station/SKILL.md`, Rule 8: after `RELOAD`, a session runs `git fetch origin main` and `git merge --no-edit origin/main` in the worktree of the branch of its item, and pushes a pushed branch with a plain `git push`. It never rebases a pushed branch and never force-pushes it. Before, the rule said "rebase your worktree on `main`", and a pushed branch then needed a forced push.
+- A session with no worktree of its own, a detached worktree of a PR head that a session checks, a worktree of a branch that another role writes (a checkout of a PR for a review), and the worktree of an item whose PR is merged skip the merge. Before the merge, the session commits only the files of its item.
+- A conflict that the session cannot solve, a merge that exits with no conflict, a failed fetch or `ls-remote`, and a refused push go to the orchestrator as `BLOCKED · team`. After a solved conflict or a commit of step 1 on a branch with an open PR, the session sends `REVIEW` again.
+- `tests/template.test.sh`: a new case (25 checks) for the texts of Rule 8, and 2 scans of `skills/` and `references/roles/` that deny by default each text that tells a session to rebase, to `git pull` or to force-push. The private-data scan also reads `skills/station/SKILL.md`.
+
+## 9.1.0
+
+STORY-444: each line publishes its snapshot to a dedicated ref, and a reader gives all the lines (FEATURE-47, ADR-0012, ADR-0013, D-7187, D-7188, D-7192, D-7199).
+
+- `sofa-state snapshot publish [--config PATH]`: pushes the scrubbed snapshot of this line to `refs/sofa-floor/<store id>` on `origin`, as 1 commit with no parent and the identity `sofa-state`. The push is the only forced push of the team: `--force-with-lease=<ref>:<explicit old id>` of the own ref (rule 24). A refused lease is read again and pushed 1 more time. A store with no App values, or a session with no App git setup, pushes nothing and exits 1.
+- `sofa-state snapshot lines [--now TIME]`: prints the snapshot of each line on `origin` as JSON, with `age_seconds`, `old` and `own`. It needs no App values. A snapshot of another machine that is bad gives 1 line with an `error`, and the other lines stay.
+- New exit code 3: `snapshot publish` exits 3 when the guard refuses the snapshot (nothing is pushed), so the orchestrator can tell a refusal from an error. `snapshot take` keeps exit 1.
+- The snapshot has the new key `line.label` (kv `line.label`, default `line-` and 6 hex digits of the store id) and the new rule field `rules.health.snapshot_max_age_seconds`. `schema_version` stays 1. `.claude/sofa-floor.json` sets the limit to 1800 seconds.
+- `snapshot take` and `snapshot publish` read `decision.store` first and write it only when it is absent, and make 1 try for the store lock: another writer gives exit 1 and the line `the store is locked by another writer`, not a wait of up to 25 tries. Each other command keeps its tries.
+- `references/roles/orchestrator.md`, "Snapshot publish": the status check runs `snapshot publish`; an exit 3 goes on the route of a user step as 1 user step (sent 1 time, kept in the kv `floor.publish.refused`), and any other error goes to the troubleshooter at most 1 time each hour.
+
+## 9.0.0
+
+STORY-359: the merger merges the checked head and keeps the worktree of the author (FEATURE-04, D-7140 to D-7146, D-7153 to D-7156, D-7159, D-7160, D-7166).
+
+- `references/roles/merger.md`, step 4: the merger merges with `gh pr merge <n> --squash --match-head-commit <commit>`, where `<commit>` is the head that step 1 read by REST before its gates. It no longer adds `--delete-branch`, so the worktree and the local branch of the author stay for its `wrapup`. When GitHub refuses the merge, the merger reads the head again, and starts again at step 1 when the head changed. A refusal for a branch that is not up to date goes to the author; a rate limit goes to the orchestrator.
+- Step 3 is new: the merger removes its own check worktree and deletes no branch or worktree of the author. GitHub deletes the remote head branch when the repository setting "Automatically delete head branches" is on.
+- New stop. Step 2 no longer rebases or pushes to the branch of the author. It fetches `main` and the PR head, finds a PR that is behind `main` with `git merge-base --is-ancestor`, and checks a local merge with `origin/main` that it does not push. A conflict that the `rebase` skill solved before now goes back to the author as `BLOCKED · team`, and so does a local merge that fails the `Build` command of section 1. To pass it, the author updates its branch with `origin/main` in its own worktree, pushes, and sends `REVIEW` again.
+- `templates/ADLC.md`: the merger row has the Skills cell `station`, and the feature flow line says that the merger does not rebase. The template version does not change; the next template step carries the change to a team file.
+- `tests/template.test.sh`: a new case (29 checks) for the merge command, the head pin, step 2, step 3, `--admin` and the 2 template lines.
+
+## 8.0.0
+
+STORY-474 and STORY-475: template version 12. Each restart of a session is a fresh start with the store name of the session, never `dispatch.sh --resume`. A resume with an option makes a copy. A copy can run in another permission mode, and a resume gives the session no App env.
+
+`/sofa:start` on a repository with template 11 migrates `docs/adlc.md` to template 12 first (`templates/MIGRATION.md`, step 11 → 12). It starts the team only after you agree and the migration PR merges. The step changes only the restart texts of the file and the row of `RESUME`.
+
+After the update to this version, start the team again 1 time (`/sofa:stop`, then `/sofa:start`). Why: the orchestrator that gets the reload of this update still has the old text. Do it only when hitl, requests and monitoring hold no open work, because a new start of the team loses that work. To check it, look at `/sofa:status`: it shows no open `ASK`. Then open the requests session and the monitoring session with `claude attach <name>` (`claude agents` shows the names). They must have no open request and no feature under watch. Until then, the orchestrator keeps the text of the version before.
+
+- `references/roles/orchestrator.md`: the new subsection "A fresh restart" of "Stopped sessions". It says that the message `RESUME` and `/sofa:resume` are not `--resume`. The reload, the colour restart, "Use the sessions again", "Timer roles" step 3 and "Stopped sessions" step 3 use it. It does not restart a busy session or its own session. It does not restart a live session of hitl, requests or monitoring for the reload, the colour or a change of section 3, and such a session gets `RELOAD`, with the new skill folder when `sofa` changed. The first message of a session with an open item is a `RESUME` with the item, its branch, its PR and its worktree. A free session gets the first message of a first start of its role. A fresh restart clears the colour of the store row. The old step 4 (the id of a copy) is gone. "Status check" restarts a stopped session only in 5 cases, and restarts the free live sessions of `reload.pending`.
+- `references/roles/updater.md`: "The reload" is the same fresh restart. The reload `TASK` is the last step of a run, and it gives the new plugin root.
+- `references/roles/plan-auditor.md`: the time of the last audit is in `plan-auditor.last`.
+- `references/roles/scheduler.md` and `commands/resume.md`: the same fresh restart.
+- `commands/pause.md`: `--now` also keeps monitoring live, and sends it `PAUSE` with no `now`.
+- `commands/stop.md`: the reason for no `claude rm` does not name `--resume`.
+- `skills/start/SKILL.md`: only a fresh start gives a session the App settings.
+- `templates/ADLC.md`: section 3 (`Tier:`) and section 8 give a stopped session a fresh restart. The row of `RESUME` in section 5 says that `RESUME` is not `--resume`. The dispatch line has no `[--resume <session id>]`. `dispatch.sh` keeps the option.
+- `templates/MIGRATION.md`: the step 11 → 12, and a skip in the step 9 → 10.
+- `tests/template.test.sh`: 138 new checks and 2 changed version checks, with a guard for a resume in a role file or a command file. `tests/integration/test_start_migration_live.py` accepts the step 11 → 12.
+
+## 7.20.1
+
+STORY-485: the place of a guard message of `snapshot take` holds only names of the script (FEATURE-47, D-7100 to D-7104).
+
+- The place (`<where>` in `the snapshot holds <kind>; no snapshot written (in <where>)`) is a path of names of the new constant `WHERE_NAMES` (the keys that `build_snapshot` writes). Below a key that is not such a name, the place stops, so a section keyed by data of the store cannot print a key that is not a name of the script in stderr. A top-level key that is not such a name gives the place `the snapshot`.
+- The snapshot, the text of the message, the exit codes and the refusals do not change. `schema_version` stays `1`.
+- `tests/sofa-state.test.sh`: the new case `snapwhere` (17 checks), and the 3 place checks of the case `snapkeys` now expect `the snapshot`.
+
+## 7.20.0
+
+STORY-401: the dashboard names the instance and the bot of the state store (FEATURE-46, D-7028 to D-7031, D-7053, D-7054, D-7066).
+
+- `sofa-state report` prints 1 header line first: `instance <instance> · bot <slug>[bot]`, then 1 empty line, then the sessions table as before. The pane of `/sofa-dashboard` and `/sofa:status` show it. No new column.
+- `sofa-state report --json` has 2 new top-level keys, `instance` and `bot`, before the 5 keys of before. Each is a string, or `null`.
+- The instance is the value of the key `machine.instance` (a GitHub login). The bot is `<slug>[bot]` from the key `machine.github-app.slug`. The report reads no other `machine.` key, so it never shows the key path of the App. A missing key, or a value that does not match its pattern, shows `?` in the text and `null` in the JSON.
+- `/sofa:start`, step 3, writes `machine.instance` from the GitHub person: item 1 writes it when the key is missing (also when the team runs), item 3 writes over a value that is not the GitHub person before the orchestrator starts, and item 5 names the old and the new value. A live team (item 2) changes no value.
+- To set the instance on a running team: run `/sofa:start` (item 1 writes a missing key), or run `<skill folder>/scripts/sofa-state kv set machine.instance <login>` from the main folder.
+- The report names this store only. The claimed items of the other team are not in it (STORY-444 shares the snapshot of each line).
+- `tests/sofa-state.test.sh`: the `owner*` cases and the 7-part JSON check. `tests/template.test.sh`: 7 checks of `/sofa:start`, step 3.
+
+## 7.19.0
+
+STORY-443: `sofa-state snapshot take` gives 1 versioned, scrubbed snapshot of a line (FEATURE-47, D-7032, D-7023 to D-7026).
+
+- New command `sofa-state snapshot take [--config PATH] [--out PATH]`. It writes 1 JSON object (version 1) with the keys `schema_version`, `taken_at`, `line` (the store id), `rules`, `rules_digest`, `nulled`, and the 5 sections of `report`: `sessions`, `items`, `open_asks`, `queue`, `decisions_24h`. The text has sorted keys and no space, so the same state gives the same text. `--out` writes through a temporary file in the folder of the target and `os.replace`, so a reader sees all of the file or none.
+- The scrub is a list of allowed fields (never a list of removed fields): a field that is not in the list goes nowhere. Each text value must match the form of its field, else it is `null` and `nulled` counts it. The snapshot never holds a session id, a branch, a worktree path, `waits_for`, `decided_by`, a decision summary, or a row of `messages`, `trips`, `interactions`, `usage`, `heartbeats` or `kv`.
+- A guard runs on each key, string and number of the snapshot, and of the rule sets of the file (the full JSON text; a boolean and null have no text of a value), before any output. It looks (in any letter case) for each session id, each worktree, `HOME`, the main folder, the folder of the store, each person login of the form `human:<login>`, and each `machine.*` value. A session id that is its own name is no secret and is not searched, unless it has the form of a UUID. A hit exits 1 with `the snapshot holds <kind>; no snapshot written (in <where>)` (the section and the field, for example `items.id`, never the value), no output and no file. A value of fewer than 4 characters is not searched.
+- The sections and the guard read the store in 1 read transaction, after the `INSERT OR IGNORE` of the store id commits, so 1 snapshot shows 1 state of the store.
+- New file `.claude/sofa-floor.json` (the floor rules, in git): `schema_version` 1 and the 3 rule sets `health`, `streams` and `prices`, each `{}`. Only `snapshot take` reads it. The command exits 1 with 1 line when the file is missing, is over 262144 bytes, is not JSON, or has a wrong key. The rule sets are empty in version 1; a value of a rule set goes into `rules` only through a field with a form.
+- Rule of change: a new key, section or field keeps `schema_version` 1. A removed or renamed key, or a changed type, adds 1. A reader ignores a key that it does not know, and a reader that gets a higher number shows `unknown schema <n>`.
+- `tests/sofa-state.test.sh`: the `snap*` cases.
+
+## 7.18.1
+
+Test only, no change in a skill or a script (STORY-466). A live test of the migration of `docs/adlc.md` from template version 10 to 11, run by `/sofa:start`.
+
+- `tests/integration/test_start_migration_live.py`, tier `start`: a fixture repository with a local bare `origin` and a template 10 `docs/adlc.md` (`tests/fixtures/adlc-v10.md`: no `GitHub person` bullet, a custom `GitHub account` text, no GitHub person in `Machine values:`). Turn 1 must tell about the migration and change nothing. Turn 2 (`yes`) must leave the migrated file on `origin`: version 11, the rules "Mention the operator" and "The App identity for git and gh" as rules 4 and 5, the bot sentence on the custom account text, the person bullet after it, the GitHub person in `Machine values:`, the fresh restart paragraph, 1 section 9 row, and no other line of the repository removed. A `gh` stub logs each call and answers `gh auth`, so no call reaches GitHub.
+- `tests/integration/test_review_contract.py`: `Start` takes the text of `docs/adlc.md` (`adlc=`). Each `claude -p` turn runs in its own process group, and at the time limit the whole group stops (adlc rule 16). The turn does not inherit the team env of the session that runs the test (`SOFA_*`, `GIT_CONFIG_*`, `GIT_AUTHOR_*`, `GIT_COMMITTER_*`, `GH_CONFIG_DIR`, `GH_TOKEN`, `GITHUB_TOKEN`): a `/sofa:start` in the fixture read the real state store of the team before this change.
+
+## 7.18.0
+
+STORY-466: template version 11. A new team gets 3 rules that a team tried first.
+
+- Section 2, rule "Mention the operator": each card, issue, PR comment and Slack message for a human mentions the operator, the person whose page has the tag `github:<GitHub person>` of the machine values. Also the owner of the decision when the operator does not own its area. With no GitHub person or no page, the session sends `BLOCKED · team` and posts no mention.
+- Section 2, rule "The App identity for git and gh": with a team App account, no session injects the App identity for 1 command; 3 checks before each push (the credential helper trace, `GIT_AUTHOR_IDENT`, `GIT_COMMITTER_IDENT`); each `gh` write runs as `sofa-github gh`; a plain `gh` write needs the 2 checks of station step 3b. A failed check is `BLOCKED · team`, and the orchestrator starts the session again fresh.
+- Section 8: a fresh restart, and the new session after a failed resume, keep the store name of the stopped session, and the fresh session writes its new id on that store row.
+- `MIGRATION.md`, step 10 → 11. It keeps a rule or a paragraph that a repository already has, and it adds the GitHub person bullet, the App text of the GitHub account bullet and the GitHub person of the start prompt when they are missing.
+- Section 9 names the template version of the marker.
+- `tests/template.test.sh`: 1 case for each phrase, and 1 case that the template and `MIGRATION.md` hold no D-id, no Slack ID, no GitHub mention and no name of a person page.
+
+## 7.17.2
+
+Text fix and 1 new check, no change in `sofa-state` (STORY-350, D-5239). `decision block` with no `--reserve` and no `--check` makes no call to origin. With `--db` it makes no git call at all. With no `--db` and no `SOFA_STATE_DB`, the main folder comes from 1 or 2 local `git rev-parse` calls, so it is not true that it makes no git call. `scripts/CLAUDE.md` and the name of the check `blkcmd` now say so. The new check `blkcmd: block makes no git call` runs the command with `--db` and `GIT_TRACE`, and fails when the trace file holds a line, so a call to origin that ignores its result turns it red. The check that sets `origin` to a missing path keeps its assertion and is now named `blkcmd: block with a missing origin exits 0 and prints the same`, because it cannot see a call. Two more names now say what they measure: `blkcmd: --reserve on a block with a free id pushes no second tag` (it counts the tags on origin) and `blknet: a store with a free id gives ids with a missing origin`.
+
+## 7.17.1
+
+STORY-425: the git calls of `sofa-state` drop the repository env keys, and a refused push names its reason (issues 1845 and 1865).
+
+- Each git call of a block reservation, and the check of the store folder, runs with no key of `REPO_ENV_KEYS` (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_CONFIG`, `GIT_NAMESPACE` and 10 more). A `GIT_DIR` of another repository no longer sends the block tag to the `origin` of that repository. The `GIT_CONFIG_*` entries of the session stay.
+- Each git call has an empty `GIT_ASKPASS` with `GIT_TERMINAL_PROMPT=0`, so no askpass program runs. A reservation that needed one for a store with no App values now fails at once.
+- A failed git step gives its reason: the first `! ` line of stderr, then the first `remote:` line, not `To <url>`.
+
+## 7.17.0
+
+STORY-390: `/sofa:setup` installs the factory skills at project level.
+
+- New file `references/factory-skills.txt`: 6 skills (`wrapup`, `rebase`, `bg-watch`, `osaat`, `find-docs`, `systematic-debugging`). Each row has the skill, its source, its license, and the full commit ID of the source. A skill name and a source start with a letter or a digit, so the CLI never reads a word as an option or a path.
+- New step 2.5 of `/sofa:setup`. It runs the audit of each source and shows only the risk value of each partner (not proof of safety), asks 1 time, compares the integrity value of `skills@1.8.1`, then runs `DISABLE_TELEMETRY=1 npx --yes skills@1.8.1 add '<source>#<commit>' ... -a claude-code -a codex -y` in a worktree. It checks the files and the lock, lists the third-party text (files, `allowed-tools`, `hooks`, `scripts/`, execute bits, symbolic links, package runner lines) into a file with the list commands, puts that file in the commit message and the PR body, and opens a PR. The last message gives the PR link and tells the user to read the list there before the merge (D-1199). A second run changes nothing.
+- `/sofa:readiness` has 1 item for each factory skill (`skill-<name>`): `ok` when the default branch on `origin` has the skill, `wrong` when it is only in the working tree or only a personal skill, `missing` when there is no copy. It does not block the start. The item `factory-skills` is `wrong` when a row of the file breaks its pattern.
+- `references/roles/scheduler.md`: `bg-watch` is a factory skill that setup installs at project level.
+- New live test tier `skillslive` (`make itest TIER=skillslive`).
+
+Pinned copy of `find-docs` (issue 1726, D-1190, D-1196): the upstream skill runs `npx ctx7@latest` for each lookup, and a pin of its commit does not pin that code. So `find-docs` now comes from our own copy `skills/find-docs/` in `ai-advanced-futures/cc-plugins`, at commit `b989b8f53e50df69a2d82273720ccf098987fadd`. The copy is the `upstash/context7` skill at `681554c5d3a688c67879d02d4f01d79ffd15df13` (MIT) with 3 changes: each run is `npx ctx7@0.8.2 <command>` (`dist.integrity` `sha512-PxgcHtW8nlHDozHmSPeV4lIcRyXCBZIiO34Rrxqfx8qrle+tIazJ8f9S5YsmEMtNDPh4uUBkKz8BPoX5kI3GdA==`), the optional global install is removed, and a note and a NOTICE file name the source. The 5 skills of `ai-advanced-futures/cc-plugins` use the same commit; the `computedHash` of `wrapup`, `rebase`, `bg-watch` and `osaat` did not change. Setup still lists each package runner line of a skill, in the commit message and the PR body, before the merge, and the security read of each new commit still looks for runs with no pin (D-1179).
+
+A personal skill runs before a project skill of the same name. A user who has `~/.claude/skills/find-docs` must move it away to use the pinned copy: `mkdir -p ~/s390-find-docs-personal && mv ~/.claude/skills/find-docs ~/s390-find-docs-personal/`. Delete the personal copy only after you read `diff -r ~/s390-find-docs-personal/find-docs .agents/skills/find-docs`.
+
+Not in this release: a lock for the dependencies of the CLI `skills` (issue 1715), and a run of the CLI from a file that `npm pack` fetched (optional item 3 of issue 1727).

@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Check if a repository is ready for a sofa team. Read-only.
+"""Check if a repository is ready for a sofa team. It changes no file that git tracks.
+
+The 1 write is the token cache of the GitHub App check (.sofa/github-app-token.json).
 
     readiness.py [--repo PATH] [--json]
 
@@ -11,7 +13,8 @@ gives unknown, with the error in detail.
 Exit 0, or 2 when the repository path is not a git repository.
 
 The commands it runs come from the environment, so tests can replace them:
-READINESS_CLAUDE (default claude), READINESS_GH (gh), READINESS_CRONTAB (crontab).
+READINESS_CLAUDE (default claude), READINESS_GH (gh), READINESS_CRONTAB (crontab),
+READINESS_SOFA_GITHUB (scripts/sofa-github).
 """
 import argparse
 import json
@@ -22,6 +25,9 @@ import sqlite3
 import subprocess
 import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from sofa_plan import STILL_SHARED, Plan, PlanFailure, legacy_roadmap, selection, still_shared, validation_environment
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 CODE_SUFFIXES = {".py", ".ts", ".tsx", ".js", ".go", ".rs", ".java", ".rb", ".sh"}
@@ -40,9 +46,18 @@ BRAIN_FIX = {
 BRAINS_THAT_BLOCK = {"prd", "roadmap"}
 # Skills that Claude Code has built in, so no plugin or skill folder is necessary.
 BUILT_IN_SKILLS = {"verify", "simplify", "security-review", "loop"}
-# Skills of the sofa plugin. Other skills (rebase, wrapup, bg-watch, find-docs) are
-# not in the plugin, so the check reports them as missing when they are not installed.
+# Skills of the sofa plugin. The other skills of the roles table are not in the plugin,
+# so the check reports them as missing when they are not installed. The factory skills
+# (references/factory-skills.txt: wrapup, rebase, bg-watch, osaat, find-docs,
+# systematic-debugging) have their own check, check_factory_skills.
 OWN_SKILLS = {"station"}
+# The words of a row of references/factory-skills.txt. The first character of a skill
+# and of a source is a letter or a digit, so the CLI never reads a word as an option or a path.
+FACTORY_SKILLS_FILE = PLUGIN_ROOT / "references" / "factory-skills.txt"
+FACTORY_WORD = (r"[A-Za-z0-9][A-Za-z0-9._-]*",
+                r"[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*",
+                r"MIT|Apache-2\.0",
+                r"[0-9a-f]{40}")
 # Tool names that are a command on the PATH. Other values are services, so a
 # PATH check cannot judge them.
 CLI_TOOLS = {"gh", "jira", "linear", "semgrep", "snyk", "sonar-scanner", "gitleaks", "trivy"}
@@ -154,11 +169,18 @@ class Repo:
         self.template = PLUGIN_ROOT / "templates" / "ADLC.md"
         self._tables = None
         self._adlc_text = None
+        self._gh = None
 
     def adlc_text(self):
         if self._adlc_text is None:
             self._adlc_text = read_text(self.adlc) if self.adlc.exists() else ""
         return self._adlc_text
+
+    def gh_status(self):
+        """The exit code and the output of `gh auth status`. It runs 1 time, for the items gh-auth and operator-page."""
+        if self._gh is None:
+            self._gh = run([cmd_name("READINESS_GH", "gh"), "auth", "status"])
+        return self._gh
 
     def tables(self):
         """Tables of docs/adlc.md, or of the template when docs/adlc.md is missing."""
@@ -327,12 +349,17 @@ def check_repo(repo):
 CONTRACT_PATHS = (".claude/code-review/contract.md", ".claude/pr-flow/contract.md")
 
 
+def default_branch(root):
+    """The default branch on origin, as the local ref (origin/HEAD), or origin/main when the ref is not set."""
+    rc, out = run(["git", "-C", str(root), "symbolic-ref", "--short", "refs/remotes/origin/HEAD"])
+    return out.strip() if rc == 0 and out.strip() else "origin/main"
+
+
 def check_review_contract(root):
     """The review contract counts only when the default branch on origin has it,
     because each session makes its worktree from origin/main. Reads the local
     origin ref and changes nothing: sofa:start fetches origin before this check."""
-    rc, out = run(["git", "-C", str(root), "symbolic-ref", "--short", "refs/remotes/origin/HEAD"])
-    branch = out.strip() if rc == 0 and out.strip() else "origin/main"
+    branch = default_branch(root)
     for path in CONTRACT_PATHS:
         rc, _ = run(["git", "-C", str(root), "cat-file", "-e", f"{branch}:{path}"])
         if rc == 0:
@@ -352,7 +379,13 @@ def check_brains(repo):
     graphs = {}
     if registry.exists():
         graphs = read_json(registry).get("graphs", {})
+    try:
+        _, backend, _ = selection(repo.root)
+    except PlanFailure:
+        backend = "invalid"
     for name, fix in BRAIN_FIX.items():
+        if name == "roadmap" and backend != "product":
+            continue
         blocks = name in BRAINS_THAT_BLOCK
         entry = graphs.get(name)
         if entry is None:
@@ -386,6 +419,7 @@ def check_team(repo):
                               "/sofa:setup"))
         else:
             items.append(item("adlc-placeholders", "team", "ok", "no placeholder in section 1"))
+        items.append(check_factory_machine(repo))
 
     rc, out = run([cmd_name("READINESS_CRONTAB", "crontab"), "-l"])
     if rc == 127:
@@ -424,9 +458,75 @@ def check_team(repo):
     return items
 
 
+APP_SLUG = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,98}[A-Za-z0-9])?")
+
+
+def store_app_slug(repo):
+    """The key machine.github-app.slug of the state store of this machine, or None. A read with no write."""
+    db = Path(main_folder(repo.root) or repo.root) / ".sofa" / "state.db"
+    if not db.exists():
+        return None
+    try:
+        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+        try:
+            row = con.execute("SELECT value FROM kv WHERE key = 'machine.github-app.slug'").fetchone()
+        finally:
+            con.close()
+    except sqlite3.Error:
+        return None
+    value = (row[0] or "") if row else ""
+    return value if isinstance(value, str) and APP_SLUG.fullmatch(value) else None
+
+
+def check_factory_machine(repo):
+    """A repository has 1 factory on 1 machine: the row Factory of docs/adlc.md section 1 names the slug of its
+    GitHub App. ok when the row is absent or `none` (a team with no App), or names the slug of this machine. wrong,
+    and it blocks the start, when the row names a slug and this machine has another slug or none. It is a check
+    and no lock: it makes no network call and writes nothing."""
+    values = repo.setup_values()
+    if "Factory" not in values:
+        return item("factory-machine", "team", "ok", "docs/adlc.md has no Factory row")
+    factory = first_token(values["Factory"])
+    if factory.startswith("<"):
+        return item("factory-machine", "team", "unknown", "the Factory row is a placeholder", "/sofa:setup")
+    if factory.casefold() == "none":
+        return item("factory-machine", "team", "ok", "the Factory row is none (a team with no App)")
+    mine = store_app_slug(repo)
+    if mine is not None and mine.casefold() == factory.casefold():
+        return item("factory-machine", "team", "ok", f"this machine is the factory {factory}")
+    return item("factory-machine", "team", "wrong",
+                f"this repository's factory is {factory}; this machine is {mine or 'not set up'}",
+                "start the factory only on its machine (/sofa:setup, step 2.4)", True)
+
+
+def check_github_app(repo):
+    """The GitHub App of the team (STORY-148). Not blocking: with no App the team acts as the person.
+
+    Missing when the state store has no App values. Else it runs `sofa-github check --no-cache`, which calls
+    GitHub for a new token and writes it to the token cache in .sofa/. This is the 1 write of readiness.py, in
+    a file that is not tracked by git. The detail shows the login of the App and no path, no key and no token."""
+    fix = "/sofa:setup (step 5.5)"
+    db = Path(main_folder(repo.root) or repo.root) / ".sofa" / "state.db"
+    if not db.exists():
+        return item("github-app", "tools", "missing", "no GitHub App values in the state store", fix)
+    command = cmd_name("READINESS_SOFA_GITHUB", str(PLUGIN_ROOT / "scripts" / "sofa-github"))
+    rc, out = run([command, "--db", str(db), "check", "--no-cache"])
+    lines = [l.strip() for l in out.splitlines() if l.strip()]
+    if rc == 3:
+        return item("github-app", "tools", "missing", "no GitHub App values in the state store", fix)
+    if rc != 0:
+        return item("github-app", "tools", "wrong", lines[-1] if lines else f"sofa-github check exit {rc}", fix)
+    who = next((l.split(":", 1)[1].strip() for l in lines if l.startswith("login:")), "the App")
+    perms = next((l for l in lines if l.startswith("permissions:")), "")
+    detail = f"the team App {who} gets a token"
+    if not re.search(r"\bworkflows=", perms):
+        detail += ", no workflows permission"
+    return item("github-app", "tools", "ok", detail)
+
+
 def check_tools(repo):
     items = []
-    rc, out = run([cmd_name("READINESS_GH", "gh"), "auth", "status"])
+    rc, out = repo.gh_status()
     if rc == 0:
         items.append(item("gh-auth", "tools", "ok", "gh is logged in"))
     elif rc == 127:
@@ -434,6 +534,8 @@ def check_tools(repo):
     else:
         items.append(item("gh-auth", "tools", "wrong", out.strip().splitlines()[-1] if out.strip() else "gh auth status failed",
                           "gh auth login", True))
+
+    items.append(check_github_app(repo))
 
     if shutil.which("npx"):
         items.append(item("npx", "tools", "ok", "npx is on the PATH (for ctx7)"))
@@ -457,7 +559,10 @@ def check_tools(repo):
             items.append(item(f"tool-{role}", "tools", "ok", f"{role}: {value or 'none'}"))
             continue
         name = value.split()[0].lower()
-        if name not in CLI_TOOLS:
+        if name == "plan":
+            items.append(item(f"tool-{role}", "tools", "ok",
+                              f"{role}: Plan uses sofa-plan; roadmap-backend checks the selected workspace"))
+        elif name not in CLI_TOOLS:
             items.append(item(f"tool-{role}", "tools", "unknown", f"{role}: {value} is not a command this script knows", ""))
         elif shutil.which(name):
             items.append(item(f"tool-{role}", "tools", "ok", f"{role}: {name} is on the PATH"))
@@ -499,17 +604,98 @@ def skill_names(roles):
     return names
 
 
+def factory_skills():
+    """The rows of references/factory-skills.txt: (rows, bad).
+
+    rows is a list of (skill, source, license, commit). A row with no 4 words, or with a word that
+    does not match its pattern, is not in rows: bad holds (line number, first word) for it. A missing
+    file gives no rows and no bad row. The patterns keep a shell character out of a command that
+    setup builds."""
+    if not FACTORY_SKILLS_FILE.is_file():
+        return [], []
+    rows, bad = [], []
+    for number, line in enumerate(read_text(FACTORY_SKILLS_FILE).splitlines(), 1):
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        words = line.split()
+        if len(words) == 4 and all(re.fullmatch(p, w) for p, w in zip(FACTORY_WORD, words)):
+            rows.append(tuple(words))
+        else:
+            bad.append((number, words[0]))
+    return rows, bad
+
+
+def branch_paths(root, branch):
+    """{path: mode} of each file and link under .claude/skills and .agents/skills on the branch (1 git call)."""
+    rc, out = run(["git", "-C", str(root), "ls-tree", "-r", branch, "--", ".claude/skills", ".agents/skills"])
+    if rc != 0:
+        return {}
+    return {line.split("\t", 1)[1]: line.split()[0] for line in out.splitlines() if "\t" in line}
+
+
+def check_factory_skills(repo):
+    """1 item for each factory skill. ok when the default branch on origin has the skill, because
+    each session makes its worktree from origin/main. Reads the local origin ref and changes nothing."""
+    rows, bad = factory_skills()
+    items = []
+    if bad:
+        lines = ", ".join(str(n) for n, _ in bad)
+        items.append(item("factory-skills", "skills", "wrong",
+                          f"references/factory-skills.txt has a row with a bad word (line {lines})",
+                          "correct the row in the sofa plugin"))
+    if not rows:
+        return items
+    root = repo.root
+    branch = default_branch(root)
+    on_branch = branch_paths(root, branch)
+    fix = "/sofa:setup (step 2.5)"
+    for name, source, _, commit in rows:
+        id_ = f"skill-{name}"
+        link = f".claude/skills/{name}"
+        target = f".agents/skills/{name}/SKILL.md"
+        copy_there = f"{link}/SKILL.md" in on_branch
+        link_there = link in on_branch or any(path.startswith(f"{link}/") for path in on_branch)
+        if copy_there or (link_there and target in on_branch):
+            # The watcher needs the pinned restart protections, not only a skill file.
+            # Read the same branch as the skill; an unmerged lockfile proves nothing.
+            if name == "bg-watch":
+                rc, out = run(["git", "-C", str(root), "show", "--no-show-signature", f"{branch}:skills-lock.json"])
+                try:
+                    locked = json.loads(out).get("skills", {}).get(name, {})
+                except (ValueError, AttributeError):
+                    locked = {}
+                if (rc != 0 or not isinstance(locked, dict)
+                        or locked.get("ref") != commit or locked.get("source") != source):
+                    items.append(item(id_, "skills", "wrong",
+                                      f"bg-watch on {branch} does not match the factory-skills.txt pin", fix))
+                    continue
+            items.append(item(id_, "skills", "ok", f"{branch} has {link}"))
+        elif on_branch.get(link) == "120000":
+            items.append(item(id_, "skills", "wrong", f"the link {link} has no target on {branch}", fix))
+        elif (root / link / "SKILL.md").exists():
+            items.append(item(id_, "skills", "wrong",
+                              f"{name} is only in the working tree, and {branch} does not have it", fix))
+        elif (Path.home() / ".claude" / "skills" / name / "SKILL.md").exists():
+            items.append(item(id_, "skills", "wrong",
+                              f"{name} is only a personal skill: the project and other machines do not have it", fix))
+        else:
+            items.append(item(id_, "skills", "missing", f"no copy of {name} (source {source})", fix))
+    return items
+
+
 def check_skills(repo):
     items = []
     plugins = installed_plugins(cmd_name("READINESS_CLAUDE", "claude"))
     names = skill_names(repo.roles())
     home_skills = Path.home() / ".claude" / "skills"
     repo_skills = repo.root / ".claude" / "skills"
+    rows, bad = factory_skills()
+    factory = {row[0] for row in rows} | {word for _, word in bad}
     if not names:
         items.append(item("skills", "skills", "unknown", "no Skills column in the roles table", ""))
         return items
     for name in names:
-        if name in BUILT_IN_SKILLS:
+        if name in BUILT_IN_SKILLS or name in factory:
             continue
         as_skill = (home_skills / name).exists() or (repo_skills / name).exists()
         if name in OWN_SKILLS and (as_skill or (plugins and "sofa" in plugins)):
@@ -539,7 +725,11 @@ def knowledge_path(root):
 
 def frontmatter(path):
     """The keys of a page that the save code wrote: scalars, and the block lists tags, aliases and sources."""
-    text = read_text(path)
+    return page_data(read_text(path))
+
+
+def page_data(text):
+    """The keys of the frontmatter of the text of a page, as frontmatter() gives them."""
     if not text.startswith("---\n"):
         return {}
     data, key = {}, None
@@ -559,21 +749,105 @@ def frontmatter(path):
 
 def person_pages(bundle):
     """Each Entity page with entity_kind person: slug, name, aliases, sources, owns, and 1 field for each other tag."""
+    people = (person_from(page.stem, frontmatter(page)) for page in sorted((Path(bundle) / "entities").glob("*.md")))
+    return [p for p in people if p]
+
+
+def person_from(slug, data):
+    """The person of 1 page, from the keys of its frontmatter, or None for a page that is no person page."""
+    if data.get("entity_kind") != "person":
+        return None
+    person = {"slug": slug, "name": data.get("title", slug), "owns": [],
+              "aliases": data.get("aliases", []), "sources": data.get("sources", [])}
+    for tag in data.get("tags", []):
+        key, sep, value = tag.partition(":")
+        if sep and key == "owns":
+            person["owns"].append(value)
+        elif sep and key in PERSON_TAG_KEYS:
+            person[key.replace("-", "_")] = value
+    return person
+
+
+def branch_person_pages(root, branch, path):
+    """The person pages of <branch>:<path>/entities. Each session makes its worktree from origin/main and reads the
+    pages there with sofa-people list, so a page that is only in the working tree of this folder reaches no session.
+    An empty list when git cannot read that folder on the branch (no origin, or no such folder)."""
+    folder = f"{branch}:{path.strip('/')}/entities"
+    # -z: git quotes a file name with a letter that is not ASCII in its default output, so a page would not be read.
+    rc, out = run(["git", "-C", str(root), "ls-tree", "-z", "--name-only", folder])
+    if rc != 0:
+        return []
     people = []
-    for page in sorted((Path(bundle) / "entities").glob("*.md")):
-        data = frontmatter(page)
-        if data.get("entity_kind") != "person":
+    for name in sorted(n for n in out.split("\0") if n):
+        if not name.endswith(".md"):
             continue
-        person = {"slug": page.stem, "name": data.get("title", page.stem), "owns": [],
-                  "aliases": data.get("aliases", []), "sources": data.get("sources", [])}
-        for tag in data.get("tags", []):
-            key, sep, value = tag.partition(":")
-            if sep and key == "owns":
-                person["owns"].append(value)
-            elif sep and key in PERSON_TAG_KEYS:
-                person[key.replace("-", "_")] = value
-        people.append(person)
+        rc, text = run(["git", "-C", str(root), "cat-file", "-p", f"{folder}/{name}"])
+        person = person_from(name[:-3], page_data(text)) if rc == 0 else None
+        if person:
+            people.append(person)
     return people
+
+
+ANSI_CODE = re.compile(r"\x1b\[[0-9;]*m")
+GH_ACCOUNT = re.compile(r"(Logged in to|Failed to log in to|Timeout trying to log in to) (\S+)(?: (?:account|as) (\S+))?")
+GH_LOGIN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?")
+
+
+def gh_person(out):
+    """The active account of a person in the output of `gh auth status`, or None.
+
+    gh 2.40 and later print `Logged in to <host> account <login> (<source>)`, then `- Active account: true` or `false`,
+    for each account, with the active account of each host first. A failed account gives `Failed to log in to ...` or
+    `Timeout trying to log in to ...`, with `account <login>`, or with `using token (<source>)` and no login. Each of
+    these lines opens an account, so its active line does not go to the account before it, and a failed account never
+    counts. gh before 2.40 prints `Logged in to <host> as <login> (<source>)`, 1 account for each host and no active
+    line, so that account is active. The active account of github.com wins; with no github.com account, the 1 active
+    account. None also for an App login (`[bot]`), because the GitHub person is a person."""
+    accounts = []
+    for line in ANSI_CODE.sub("", out).splitlines():
+        m = GH_ACCOUNT.search(line)
+        if m:
+            accounts.append({"ok": m.group(1) == "Logged in to" and bool(m.group(3)), "host": m.group(2),
+                             "login": m.group(3), "active": True})
+        elif accounts and "Active account:" in line:
+            accounts[-1]["active"] = line.split("Active account:", 1)[1].strip() == "true"
+    active = [a for a in accounts if a["ok"] and a["active"]]
+    pick = [a for a in active if a["host"] == "github.com"] or (active if len(active) == 1 else [])
+    if not pick or pick[0]["login"].endswith("[bot]"):
+        return None
+    return pick[0]["login"]
+
+
+def operator_page(repo, path, pages):
+    """The person who starts the team has a person page: 1 person page on the default branch of origin has the tag
+    github:<login>, where the login is the active account of gh auth status. `pages` are the person pages of the
+    working tree.
+
+    It blocks the start, because the team mentions a person of the human team in each post for a human. A team
+    session has no account of a person (ADR-0007), so the item is unknown there and does not block. The case of the
+    letters does not count, because GitHub does not use it in a login."""
+    who, source = gh_person(repo.gh_status()[1]), "the active account of gh auth status"
+    if who is None:
+        return item("operator-page", "human", "unknown",
+                    "gh auth status names no active account of a person",
+                    "gh auth login, in the session of the person")
+    branch = default_branch(repo.root)
+
+    def tagged(page):
+        return page.get("github", "").casefold() == who.casefold()
+
+    page = next((p for p in branch_person_pages(repo.root, branch, path) if tagged(p)), None)
+    if page:
+        return item("operator-page", "human", "ok",
+                    f"{branch} has {path}/entities/{page['slug']}.md with the tag github:{page['github']} ({source})")
+    local = next((p for p in pages if tagged(p)), None)
+    if local:
+        return item("operator-page", "human", "missing",
+                    f"{path}/entities/{local['slug']}.md has the tag github:{who} only in the working tree, not on {branch}",
+                    "merge the PR of /sofa:setup step 6, then git fetch origin", True)
+    return item("operator-page", "human", "missing",
+                f"no person page of {path} on {branch} has the tag github:{who}, {source}",
+                "/sofa:setup (step 6, scripts/sofa-people); when its PR is open, merge it, then git fetch origin", True)
 
 
 def slack_token(root):
@@ -603,9 +877,11 @@ def check_human(repo):
     path = knowledge_path(repo.root)
     if not path:
         items.append(item("people-page", "human", "unknown", "no knowledge brain in the registry", "/knowledge:setup"))
+        items.append(item("operator-page", "human", "unknown", "no knowledge brain in the registry", "/knowledge:setup"))
         return items
     brain = repo.root / path
-    if person_pages(brain):
+    pages = person_pages(brain)
+    if pages:
         items.append(item("people-page", "human", "ok", f"{path} has a person page"))
     elif (brain / "people").is_dir() or (brain / "people.md").exists():
         # The roles read the team with sofa-people list, which reads only Entity person pages.
@@ -616,12 +892,49 @@ def check_human(repo):
         items.append(item("people-page", "human", "missing",
                           f"{path} has no person page (an Entity with entity_kind: person)",
                           "/sofa:setup (step 6, scripts/sofa-people)"))
+    items.append(operator_page(repo, path, pages))
     return items
 
 
-CHECKS = [check_claude, check_repo, check_brains, check_team, check_tools, check_skills, check_human]
-AREAS = {"check_claude": "claude", "check_repo": "repo", "check_brains": "brains", "check_team": "team",
-         "check_tools": "tools", "check_skills": "skills", "check_human": "human"}
+def check_roadmap_backend(repo):
+    try:
+        root, backend, profile = selection(repo.root)
+        if backend == "product":
+            return [item("roadmap-backend", "brains", "ok", "Product roadmap selected (legacy default)")]
+        # Before each Plan call: a profile of an earlier Plan can have a sharing block, and Plan refuses it.
+        if still_shared(profile):
+            return [item("roadmap-backend", "brains", "wrong", STILL_SHARED,
+                         "sofa-plan unshare (see references/planning.md)", True)]
+        helper = cmd_name("READINESS_SOFA_GITHUB", str(PLUGIN_ROOT / "scripts/sofa-github"))
+        environment = validation_environment(root, {}, helper=[helper, "--db", str(root / ".sofa/state.db")])
+        records = Plan(root, profile, env=environment).validate(require_records=legacy_roadmap(root))
+        return [item("roadmap-backend", "brains", "ok", f"Plan checks passed; {len(records)} records")]
+    except PlanFailure as exc:
+        return [item("roadmap-backend", "brains", "wrong", str(exc),
+                     "correct the selected Plan workspace; do not initialize or import during readiness", True)]
+
+
+def check_publication(repo):
+    """Publication is optional. Its failure does not stop local factory work."""
+    from sofa_publication import read_state, status
+    fix = "/sofa:setup (optional GitHub publication)"
+    try:
+        root, backend, profile = selection(repo.root)
+        if backend != "plan":
+            return [item("github-publication", "tools", "ok", "not selected; legacy board rules apply")]
+        if not read_state(root)["enabled"]:
+            return [item("github-publication", "tools", "ok", "disabled; local Plan work is available", fix)]
+        result = status(Plan(root, profile))
+        label = result["status"]
+        return [item("github-publication", "tools", "ok" if label in {"ready", "verified"} else "wrong",
+                     result.get("reason", "publication " + label + "; live access is checked before each publish"), fix)]
+    except PlanFailure as exc:
+        return [item("github-publication", "tools", "wrong", str(exc), fix)]
+
+
+CHECKS = [check_claude, check_repo, check_brains, check_roadmap_backend, check_publication, check_team, check_tools, check_skills, check_factory_skills, check_human]
+AREAS = {"check_claude": "claude", "check_repo": "repo", "check_brains": "brains", "check_roadmap_backend": "brains", "check_team": "team",
+         "check_tools": "tools", "check_publication": "tools", "check_skills": "skills", "check_factory_skills": "skills", "check_human": "human"}
 
 
 def run_checks(repo):
@@ -631,7 +944,8 @@ def run_checks(repo):
             items.extend(check(repo))
         except Exception as e:  # a check must never stop the others
             area = AREAS[check.__name__]
-            items.append(item(area, area, "unknown", f"{type(e).__name__}: {e}", ""))
+            items.append(item(area, area, "unknown", f"{type(e).__name__}: {e}", "",
+                              check is check_roadmap_backend))
     return items
 
 

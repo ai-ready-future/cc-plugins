@@ -5,7 +5,7 @@ import fnmatch
 import re
 from pathlib import Path
 
-from knowledgelib import DataError, okf
+from knowledgelib import DataError, okf, probe
 
 NAME = "manifest.md"
 FIELDS = ("brain", "plugin", "plugin_version", "ask_skill", "install", "save_code",
@@ -32,6 +32,11 @@ def problems(data: dict) -> list[str]:
             out.append(f"the field {field} is missing")
     if "plugin_version" in data and not VERSION_RE.match(str(data["plugin_version"])):
         out.append("plugin_version must be X.Y.Z")
+    if "plugin" in data and "save_code" in data:
+        try:
+            probe.check(data["plugin"], data["save_code"])
+        except DataError as error:
+            out.append(str(error))
     ask = data.get("ask_skill")
     if "ask_skill" in data and not (isinstance(ask, dict) and isinstance(ask.get("plugin"), str)
                                     and isinstance(ask.get("skills"), str)):
@@ -51,6 +56,13 @@ def problems(data: dict) -> list[str]:
         out.append("required_links must map a page type to a list of fields")
     if "retired_ids" in data and not isinstance(data["retired_ids"], list):
         out.append("retired_ids must be a list")
+    cite = data.get("cite_folders")
+    if cite is not None and not (isinstance(cite, list) and all(isinstance(i, str) for i in cite)):
+        out.append("cite_folders must be a list of strings")
+    elif cite:
+        known = data.get("id_folders")
+        known = known if isinstance(known, list) else []
+        out += [f"cite_folders names {folder}, which is not in id_folders" for folder in cite if folder not in known]
     return out
 
 

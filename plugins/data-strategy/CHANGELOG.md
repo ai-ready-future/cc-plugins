@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.3.4
+
+- `product_portfolio_scorer.py` reads an object with a `products` list, as well as a list. Before, an agent that wrote `{"session_id": ..., "note": ..., "products": [...]}` made the scorer stop with the line `'str' object has no attribute 'get'`, and the run stopped (STORY-337).
+- Each other shape, and each item that is not an object, gives exit 1 and 1 line that names the file, for example `product_portfolio_scorer.py: <path>: item 2 is not a product object: "x"`. The script writes no output file. `{}` and `null` now stop with this line. Before, they gave exit 0 and `nascent`, a portfolio of 0 products from a file with no list.
+- The text of `product-analyst` gives the shape of `products.json`: a JSON list of objects with the 9 fields, and an example with 1 product.
+- New test row: the test of `session_manager.py new` also covers the skill `roadmap`.
+
+## 0.3.3
+
+- The 5 skills grant the read of `docs/intake.md` and `docs/frameworks.md` of the plugin, and the write of `.data-strategy-tmp/**`. Before, the skills ran only in a permission mode that asks for no approval: in the default mode, the read of a plugin file and the write of a session file were refused, and a skill such as `strategy` started no agent (STORY-330).
+- `session_manager.py` has the command `keep-prev <output_dir> <file...>`. It renames each file that exists to `<name>.prev.md`, and replaces an old `.prev.md` file. It works only in a folder of `.data-strategy-tmp`. The skill `roadmap` uses it, so that the skill needs no `mv`.
+- `/data-strategy:roadmap` with a `synthesis.md` path now writes the 3 deliverables in a new folder, `.data-strategy-tmp/<new id>/`. Before, it wrote them in the folder of the `synthesis.md` file.
+
+## 0.3.2
+
+- The skills `strategy`, `platform`, `products`, `roadmap` and `data-strategy` start each agent in the foreground with `run_in_background: false`, and say so in a line at the top. Before, an agent could start in the background and return in a new turn that did not have the `allowed-tools` of the skill, and the next script was refused (STORY-312).
+
+## 0.3.1
+
+- Each skill names each script that it runs in its Bash grant (`scripts/<file> *`). Before, the grant `scripts/*` also permitted `uv run` of a file outside the scripts folder through a path with `..`, also a file of the project (STORY-283).
+
 ## 0.3.0
 
 - No agent has `Bash`, `Agent`, `WebSearch`, or `Glob`. The agents have `Read`, `Write`, and `Grep`, and `deliverable-generator` has `Read` and `Write`.

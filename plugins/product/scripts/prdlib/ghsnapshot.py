@@ -6,10 +6,14 @@ part that talks to GitHub. It makes one GraphQL call for each 100 issues,
 one REST call, and three `gh project` calls.
 """
 import json
+import os
+import stat
+import tempfile
 from pathlib import Path
 
 from . import UsageError
 from .ghmodel import marker_target, page_id_of
+from .textsafe import escape_controls
 
 # The API rejects a query that declares a variable it does not use, with
 # `variableNotUsed`. The Project number is not part of this query, so it is
@@ -29,13 +33,14 @@ query($owner: String!, $name: String!, $after: String,
       nodes {
         number id url title body state stateReason
         issueType { name }
+        viewerCanType
         milestone { number }
         labels(first: 50) { nodes { name } }
         assignees(first: 10) { nodes { login } }
         parent { number id }
         blockedBy(first: 50) { totalCount nodes { number id } }
         timelineItems(last: 1, itemTypes: [CLOSED_EVENT]) {
-          nodes { ... on ClosedEvent { actor { login } } }
+          nodes { ... on ClosedEvent { actor { __typename login } } }
         }
       }
     }
@@ -55,6 +60,79 @@ BLOCKERS_PAGE = 50
 
 def load(path: Path) -> dict:
     return json.loads(Path(path).read_text(encoding="utf-8"))
+
+
+def check_save_path(path) -> None:
+    """Refuse a save path before the first GitHub call, so a wrong path costs
+    no GitHub read (STORY-498)."""
+    path = Path(path)
+    folder = path.parent
+    try:
+        # os.stat, not Path.is_dir: on Python 3.14, Path.is_dir gives False
+        # for each OSError, so a failed stat would pass as "does not exist".
+        try:
+            folder_mode = os.stat(folder).st_mode
+        except (FileNotFoundError, NotADirectoryError):
+            folder_mode = 0
+        if not stat.S_ISDIR(folder_mode):
+            raise UsageError(
+                f"--save-snapshot names a file in {escape_controls(folder)}, "
+                f"and that folder does not exist. Make the folder, or name a "
+                f"file in a folder that exists.")
+        if not os.access(folder, os.W_OK | os.X_OK):
+            raise UsageError(
+                f"--save-snapshot names a file in {escape_controls(folder)}, "
+                f"and this process cannot write in that folder. Name a file "
+                f"in a folder that you can write.")
+        # The folder first: in a folder that the process cannot search, a
+        # stat of the path fails.
+        try:
+            path_mode = os.stat(path).st_mode
+        except FileNotFoundError:
+            path_mode = 0
+        if stat.S_ISDIR(path_mode):
+            raise UsageError(f"--save-snapshot names the folder "
+                             f"{escape_controls(path)}. Name a file.")
+    except OSError as error:
+        # A stat that fails (a folder above that the process cannot search,
+        # a name that is too long) is a wrong path too, not a traceback.
+        raise UsageError(
+            f"--save-snapshot names {escape_controls(path)}, and this process "
+            f"cannot check that path: {escape_controls(error.strerror or error)}. "
+            f"Name a file in a folder that you can write.") from error
+
+
+def save(data: dict, path) -> None:
+    """Write 1 fetched snapshot, so the plans of 1 sync read the file and
+    fetch no second time (STORY-498). The file holds the dictionary of
+    `fetch` in its own key order, so `load` gives the same dictionary and
+    the same plan. It holds the text of each issue, so only its owner can
+    read it (mode 0600). A temporary file and a rename keep a reader from a
+    half-written file."""
+    path = Path(path)
+    # ASCII JSON: each other character is written as \uXXXX, so no text of
+    # an issue can stop the write.
+    text = json.dumps(data, indent=1) + "\n"
+    temp = None
+    try:
+        handle, temp = tempfile.mkstemp(dir=path.parent,
+                                        prefix=f".{path.name}.", suffix=".tmp")
+        with os.fdopen(handle, "w", encoding="utf-8") as stream:
+            stream.write(text)
+        os.replace(temp, path)
+    except OSError as error:
+        if temp:
+            Path(temp).unlink(missing_ok=True)
+        raise UsageError(
+            f"cannot write the snapshot file {escape_controls(path)}: "
+            f"{escape_controls(error.strerror or error)}. The command read "
+            f"GitHub and changed nothing.") from error
+    except BaseException:
+        # A Ctrl-C is no OSError. The temporary file holds the text of each
+        # issue, so remove it on each other exit too.
+        if temp:
+            Path(temp).unlink(missing_ok=True)
+        raise
 
 
 def issues_by_page(data: dict, stored: dict | None = None) -> dict:
@@ -120,9 +198,13 @@ def fetch(client, context) -> dict:
         "repo": {"full": context.repo, "node_id": context.repo_node_id,
                  "owner_is_org": context.owner_is_org,
                  "owner_node_id": context.owner_node_id},
-        # An issue type needs the `admin:org` scope. Without it the
-        # plan takes the `type:` label path.
-        "org_write": context.org_write,
+        # What the token may do (STORY-351). `plan` reads `org_admin` only in
+        # the `issue_types` mode. No right changes the mode.
+        "rights": {"scopes": (None if context.scopes is None
+                              else list(context.scopes)),
+                   "org_admin": context.org_admin,
+                   "create_issues": context.can_create_issues,
+                   "update_project": context.can_update_project},
         # The fallback actor of a pulled state change. A pull that replays
         # this file then names the same person as the live pull.
         "login": context.login,
@@ -280,12 +362,26 @@ def _milestone(item: dict) -> dict:
             "okf": marker_target(item.get("description") or "")}
 
 
+def _actor_login(actor: dict | None) -> str | None:
+    """The login of a GraphQL actor, in the form of REST. For a GitHub App,
+    GraphQL gives `__typename: Bot` and the slug with no `[bot]`, and REST
+    gives `<slug>[bot]`. The pull reads the `[bot]` ending to tell an agent
+    from a person, so the reader adds it here, in the one place that reads an
+    actor."""
+    actor = actor or {}
+    login = actor.get("login")
+    if login and actor.get("__typename") == "Bot" and not login.endswith("[bot]"):
+        return f"{login}[bot]"
+    return login
+
+
 def _issue(node: dict, cards: dict | None = None) -> dict:
     closed = _nodes(node.get("timelineItems"))
     blockers = node.get("blockedBy") or {}
     if blockers.get("totalCount", 0) >= BLOCKERS_PAGE:
         raise UsageError(
-            f"issue #{node['number']} has {blockers['totalCount']} blockers, "
+            f"issue #{escape_controls(node['number'])} has "
+            f"{blockers['totalCount']} blockers, "
             f"and one read takes {BLOCKERS_PAGE}. The plan would remove the "
             f"blockers it did not read. Add paging to ghsnapshot.fetch "
             f"before you sync this repository.")
@@ -295,6 +391,8 @@ def _issue(node: dict, cards: dict | None = None) -> dict:
         "url": node.get("url", ""), "title": node.get("title", ""),
         "body": node.get("body") or "",
         "type": (node.get("issueType") or {}).get("name"),
+        # Without push access GitHub drops a type with no error.
+        "can_type": node.get("viewerCanType"),
         "parent": parent.get("number"),
         # removeSubIssue names the old parent by its node ID.
         "parent_id": parent.get("id"),
@@ -309,8 +407,7 @@ def _issue(node: dict, cards: dict | None = None) -> dict:
         "state": node.get("state", "OPEN"),
         "state_reason": node.get("stateReason"),
         "okf": marker_target(node.get("body") or ""),
-        "closed_by": ((closed[-1].get("actor") or {}).get("login")
-                      if closed else None),
+        "closed_by": _actor_login(closed[-1].get("actor")) if closed else None,
         "project_item": (cards or {}).get(node["number"]),
     }
 

@@ -5,14 +5,14 @@ Section numbers are the sections of `docs/adlc.md`. You are the entrance of the 
 ## Where requests come from
 
 - Without Slack: a human attaches to this session (`claude attach <your name>`), or runs `/sofa:request <text>` in any session of the repository, which reaches you as a message.
-- With Slack: a top-level message in the channel of section 1 that is not an `ASK` card. Poll with `/loop 3m`, keep `last seen` in the store (`sofa-state kv set requests.last <ts>`). Answer in the thread of the message, with the first line `REQUEST · <id>`.
+- With Slack: a top-level message in the channel of section 1 that a person posted. A message of the app (a card or a message in its thread, the daily digest, a PR post) is not a request. A message of the app has the `bot_id` field, and a message of a person has none: take only a message with no `bot_id` field. Poll with `/loop 3m`, keep `last seen` in the store (`sofa-state kv set requests.last <ts>`). Answer in the thread of the message, with the first line `REQUEST · <id>`.
 
 ## For each request
 
-1. Run `knowledge:ask` with the request, as station Rule 2 says. If it is a question about the project, answer it from the brains with the sources, and stop. Log it: `sofa-state interaction log --story - --kind request --by human`.
+1. Read `<skill folder>/references/planning.md`. Run `knowledge:ask` with the request, as station Rule 2 says. For Plan roadmap facts, also use fresh Plan `list`, `show`, and `history` reads; do not answer from stale Product roadmap pages. If it is a question about the project, answer it from the applicable sources, and stop. Log it: `sofa-state interaction log --story - --kind request --by human`.
 2. If it is new work, clarify until you can write these 3 things: what the human wants, why, and the done criterion (how anyone can confirm it is done). Ask 1 question at a time, at most 3.
 3. Send `TASK · requests → orchestrator · <short id>` with the 3 things, the words of the human, and the line `for: planner`. The orchestrator routes it to the planner, who writes the story or the feature.
-4. Tell the human what happens next: the planner writes it into the roadmap, and the link to the PR comes back in this thread. When the orchestrator sends you the `DONE` of the planner, post the link in the thread.
+4. Tell the human what happens next: the planner records the agreed work in the selected roadmap. For Plan, the checked item IDs and result come back in this thread. For a PRD or legacy Product roadmap change, the PR link comes back. When the orchestrator sends you the planner's `DONE`, post that result in the thread.
 
 ## The human team
 

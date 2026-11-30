@@ -1,12 +1,13 @@
 """The general check: the rules of the brain standard (standard section 9)."""
 from __future__ import annotations
 
+import argparse
 import re
 import subprocess
 import sys
 from pathlib import Path
 
-from knowledgelib import DataError, UsageError, links, manifest, okf, probe, registry
+from knowledgelib import DataError, UsageError, cite_check, links, manifest, okf, probe, registry
 from knowledgelib.issues import ERROR, SKIP, WARN, Issue, report
 from knowledgelib.okf import shown
 
@@ -14,8 +15,8 @@ RULES = {
     "K-registry": "ERROR", "K-manifest": "WARN, ERROR", "K-root-index": "ERROR",
     "K-dir-index": "ERROR", "K-log": "ERROR", "K-links-tsv": "ERROR", "K-okf": "ERROR",
     "K-fields": "ERROR", "K-provenance": "ERROR", "K-id": "ERROR", "K-links-block": "ERROR",
-    "K-fresh": "ERROR, SKIP", "K-link": "ERROR", "K-remote-link": "WARN, SKIP",
-    "K-unknown-graph": "WARN", "K-size": "WARN",
+    "K-fresh": "ERROR, SKIP", "K-link": "ERROR, SKIP", "K-remote-link": "WARN, SKIP",
+    "K-unknown-graph": "WARN", "K-size": "WARN", "K-cite": "WARN",
 }
 ACTOR_RE = re.compile(r"^(human:[A-Za-z0-9._-]+|process:[A-Za-z0-9._-]+|[A-Za-z0-9._-]+/[A-Za-z0-9._-]+)$")
 TIME_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$")
@@ -130,6 +131,9 @@ def check_page(root, bundle, data, file) -> list[Issue]:
     lines, words = okf.size_of(text)
     if lines >= MAX_LINES or words >= MAX_WORDS:
         issues.append(Issue(WARN, "K-size", f"the page has {lines} lines and {words} words. Move long text to a linked page.", where, 1))
+    if folder in (data.get("cite_folders") or []):
+        issues += [Issue(WARN, "K-cite", message, where, line)
+                   for line, message in cite_check.issues(text, description if isinstance(description, str) else None)]
     return issues
 
 
@@ -158,6 +162,11 @@ def body_line(text, value) -> int:
     return 1
 
 
+def not_in_clone(root, graph) -> bool:
+    """True for a local graph that git does not keep and whose folder is absent in this clone."""
+    return graph is not None and not graph.remote and not graph.git and not (Path(root) / graph.path).is_dir()
+
+
 def check_links(root, graphs, name, bundle, cache_only) -> list[Issue]:
     issues = []
     for file in okf.bundle_pages(bundle):
@@ -174,7 +183,9 @@ def check_links(root, graphs, name, bundle, cache_only) -> list[Issue]:
             except UsageError:
                 continue
             number = body_line(text, value) if field == "body" else line_of(text, field)
-            if target.state == links.MISSING:
+            if target.state == links.MISSING and not_in_clone(root, graphs.get(target.graph)):
+                issues.append(Issue(SKIP, "K-link", f"{where}: {value} is in the graph {target.graph}, which is not in this clone: git does not keep it"))
+            elif target.state == links.MISSING:
                 issues.append(Issue(ERROR, "K-link", f"{field}: {value} does not resolve", where, number))
             elif target.state == links.UNKNOWN:
                 issues.append(Issue(WARN, "K-unknown-graph", f"{field}: {value} names the graph {target.graph}, which is not in .claude/knowledge.json", where, number))
@@ -186,10 +197,14 @@ def check_links(root, graphs, name, bundle, cache_only) -> list[Issue]:
 
 
 def check_fresh(root, name, bundle, data, probe_find) -> list[Issue]:
-    plugin_root = probe_find(data["plugin"], data["save_code"])
-    if plugin_root is None:
+    try:
+        found = probe.locate(data["plugin"], data["save_code"], probe_find)
+    except DataError as error:
+        return [Issue(ERROR, "K-fresh", f"{name}: {error}", shown(root, bundle / manifest.NAME))]
+    if found is None:
         return [Issue(SKIP, "K-fresh", f"{name}: the plugin {data['plugin']} is not installed, so the generated files are not checked")]
-    command = [sys.executable, str(Path(plugin_root) / data["save_code"]), "--root", str(root), "regen", "--check"]
+    save_code = found[1]
+    command = [sys.executable, str(save_code), "--root", str(root), "regen", "--check"]
     result = subprocess.run(command, capture_output=True, text=True)
     if result.returncode == 0:
         return []
@@ -222,6 +237,12 @@ def check_graph(root, graphs, name, cache_only=False, probe_find=None) -> list[I
         return [] if data else [Issue(WARN, "K-manifest", f"not on the standard yet: the remote graph {name} has no manifest.md", f"{name}:/manifest.md")]
     bundle = Path(root) / graph.path
     if not bundle.is_dir():
+        if not graph.git:
+            return [Issue(WARN, "K-registry", f"{name} is not in this clone: git does not keep {graph.path}. "
+                          f"To fix it: 1. Run the setup skill of the brain {name} in this clone. When it asks if git "
+                          f"keeps the brain, choose the choice of this project, out of git. It makes an empty brain "
+                          f"in {graph.path}. 2. Or, if the folder is in another place, change the path of {name} in "
+                          f"{registry.REGISTRY}. Then run this check again.", str(registry.REGISTRY))]
         return [Issue(ERROR, "K-registry", f"the path of {name} is not a folder: {graph.path}", str(registry.REGISTRY))]
     issues = check_bundle(root, bundle)
     if any(issue.rule == "K-manifest" for issue in issues):
@@ -248,9 +269,85 @@ def cmd_check(args) -> int:
     return report(check_all(args.root, args.graph or (), args.cache_only), strict=args.strict)
 
 
+def cmd_brain_root(args) -> int:
+    """Print the root of the plugin that a graph names. Exit 1 with no output when it is not installed."""
+    graphs = registry.read(args.root)
+    graph = graphs.get(args.graph)
+    if graph is None:
+        raise DataError(f"the graph {args.graph!r} is not in the registry")
+    bundle = links.bundle_dir(args.root, graph, True)
+    if bundle is None:
+        raise DataError(f"{args.graph} is a remote graph with no cache. Run: knowledge.py fetch {args.graph}")
+    data = manifest.read(bundle)
+    if data is None:
+        raise DataError(f"{args.graph} has no manifest.md")
+    found = probe.locate(data.get("plugin"), data.get("save_code"))
+    if found is None:
+        return 1
+    print(found[0])
+    return 0
+
+
+def cmd_brain_check(args) -> int:
+    """Run the brain check of each named graph, one time for each pair of plugin and save_code.
+
+    The skill `checking` runs this command, so its grant names only a script of this plugin (STORY-282).
+    The output and the exit code of each save code go through. A graph with no brain check gives one
+    `SKIP: brain-check (...)` line and exit 1, so the caller never reports a pass for it.
+    """
+    graphs = registry.read(args.root)
+    seen, worst = set(), 0
+    for name in args.graph:
+        try:
+            graph = graphs.get(name)
+            if graph is None:
+                raise DataError(f"the graph {name!r} is not in the registry")
+            bundle = links.bundle_dir(args.root, graph, True)
+            if bundle is None:
+                raise DataError(f"{name} is a remote graph with no cache. Run: knowledge.py fetch {name}")
+            data = manifest.read(bundle)
+            if data is None:
+                raise DataError(f"{name} has no manifest.md")
+            pair = (data.get("plugin"), data.get("save_code"))
+            for field, value in zip(("plugin", "save_code"), pair):
+                # A list or a map is not hashable, so the set below would stop the run (STORY-318).
+                if not isinstance(value, str):
+                    raise DataError(f"{name}: the {field} of manifest.md is not text: {value!r}")
+            if pair in seen:
+                continue
+            seen.add(pair)
+            found = probe.locate(*pair)
+            if found is None:
+                raise DataError(f"the plugin {pair[0]} of {name} is not installed")
+        except DataError as error:
+            print(f"SKIP: brain-check ({error})", flush=True)
+            worst = max(worst, 1)
+            continue
+        result = subprocess.run([sys.executable, str(found[1]), "--root", str(args.root), "check"],
+                                capture_output=True, text=True)
+        sys.stdout.write(result.stdout)
+        sys.stdout.flush()
+        sys.stderr.write(result.stderr)
+        worst = max(worst, abs(result.returncode))
+    return worst
+
+
+def _root_option(parser) -> None:
+    """Let `--root` come after the command name, so a grant can name the command first (STORY-282)."""
+    parser.add_argument("--root", default=argparse.SUPPRESS, help="the project root (also valid before the command)")
+
+
 def register(sub) -> None:
+    brain_root = sub.add_parser("brain-root", help="print the root of the plugin that a graph names")
+    brain_root.add_argument("--graph", required=True, help="the name of a graph")
+    brain_root.set_defaults(run=cmd_brain_root)
+    brain_check = sub.add_parser("brain-check", help="run the check of the save code of each named graph")
+    brain_check.add_argument("--graph", action="append", required=True, help="the name of a changed graph (repeat for more)")
+    _root_option(brain_check)
+    brain_check.set_defaults(run=cmd_brain_check)
     parser = sub.add_parser("check", help="run the general check of the standard")
     parser.add_argument("--graph", action="append", help="check this graph only (repeat for more)")
     parser.add_argument("--strict", action="store_true", help="exit 1 on a warning")
     parser.add_argument("--cache-only", action="store_true", help="never clone a remote graph (hook mode)")
+    _root_option(parser)
     parser.set_defaults(run=cmd_check)

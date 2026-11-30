@@ -7,23 +7,42 @@ typing.Union, typing.List and typing.Dict, never `X | Y`.
 problem. A problem has a kind (`missing` or `invalid`), a location (field names
 and list indexes), the value as given, and one reason:
 
-    missing, not a number, not a whole number, not above N, above N,
-    not one of <values>, not text, not an object, not a list
+    missing, "null, a value is required", not a number, not a finite number, not a whole number,
+    not above N, above N, below N, not one of <values>, not text, not an object, not a list,
+    needed with <field>
 
 Field types the checker reads: float, int, str, a str-valued Enum, Dict[str, X],
 List[X], a dataclass, and Optional[X] of any of these. Limits are declared with
-`limits(gt=..., le=..., one_of=...)` and run after the type check, on the stored
-value. Keys the class does not declare are ignored.
+`limits(gt=..., ge=..., le=..., one_of=..., each=...)` and run after the type check, on the
+stored value. `one_of` works on a text field (not on a text Enum) and also on an int field.
+`each=` puts limits on every value of a Dict field. Keys the class does not
+declare are ignored. A NaN, Infinity or -Infinity in any number field gets "not a finite
+number" before any limit is read.
+
+A class may declare `TOGETHER: ClassVar[Tuple[Tuple[str, str], ...]]`, pairs of fields that go
+together. When exactly one of a pair is given (present and not null), the other gets the
+problem `needed with <field>`. A pair whose field already has a problem adds nothing.
+
+A `null` counts as not given: a field with a default takes its default, and a required field
+gets `null, a value is required`.
+
+`read_json_input(path)` reads the JSON from the file at `path`, else from stdin, and exits
+with code 1 on a read or JSON error; `checked_input(cls, data)` checks it and exits with code
+3, `EXIT_INPUTS`, on a refused input.
 """
 
 import dataclasses
 import enum
+import json
+import math
+import sys
 import typing
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Type, TypeVar, Union
 
 T = TypeVar("T")
 
-CHECKS: Tuple[str, ...] = ("gt", "le", "one_of")
+CHECKS: Tuple[str, ...] = ("gt", "ge", "le", "one_of", "each")
 
 MISSING: Any = dataclasses.MISSING
 
@@ -33,12 +52,14 @@ Loc = Tuple[Union[str, int], ...]
 def limits(
     *,
     gt: Optional[float] = None,
+    ge: Optional[float] = None,
     le: Optional[float] = None,
-    one_of: Optional[Tuple[str, ...]] = None,
+    one_of: Optional[Tuple[Union[str, int], ...]] = None,
+    each: Optional[Dict[str, float]] = None,
     default: Any = MISSING,
 ) -> Any:
     """A dataclass field carrying only the limits given."""
-    given = {"gt": gt, "le": le, "one_of": one_of}
+    given = {"gt": gt, "ge": ge, "le": le, "one_of": one_of, "each": each}
     return dataclasses.field(
         default=default, metadata={k: v for k, v in given.items() if v is not None}
     )
@@ -50,6 +71,29 @@ class Problem:
     loc: Loc
     value: Any
     reason: str
+
+
+def show(value: Any) -> str:
+    """The value as JSON text: 120, -1234567, 100.00004, true, "500M".
+
+    A JSON NaN or Infinity prints as nan or inf.
+    """
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    if isinstance(value, float):
+        return repr(value)
+    if isinstance(value, int) and not isinstance(value, bool):
+        return str(value)
+    return json.dumps(value)
+
+
+def format_problem(p: Problem) -> str:
+    """One line for a problem: `<location>[ = <value>]: <reason>`."""
+    where = ""
+    for part in p.loc:
+        where += f"[{part}]" if isinstance(part, int) else (f".{part}" if where else part)
+    shown = "" if p.value is None else f" = {show(p.value)}"
+    return f"{where or 'input'}{shown}: {p.reason}"
 
 
 class _Bad:
@@ -91,18 +135,20 @@ def _require_supported(t: Any, owner: str) -> None:
 
 
 def _whole_in_64_bits(value: float) -> bool:
-    """A float pydantic takes for an int: whole, and strictly inside +-2**63."""
+    """True when the float is whole and strictly inside the signed 64-bit range, +-2**63."""
     return value.is_integer() and -(2**63) < value < 2**63
 
 
 def _limit_reason(value: Any, meta: Any) -> Optional[str]:
     """The reason a stored number breaks its limits, or None.
 
-    `le` is read before `gt`, as pydantic reads them: a NaN in a field with both
-    limits is `above N`. Both comparisons are written so NaN fails them.
+    `le` is read first, then `ge`, then `gt`. A NaN or an infinity never gets here:
+    `_convert` refuses it first.
     """
     if "le" in meta and not (value <= meta["le"]):
         return f"above {meta['le']}"
+    if "ge" in meta and not (value >= meta["ge"]):
+        return f"below {meta['ge']}"
     if "gt" in meta and not (value > meta["gt"]):
         return f"not above {meta['gt']}"
     return None
@@ -128,7 +174,8 @@ def _convert(t: Any, value: Any, loc: Loc, meta: Any, problems: List[Problem]) -
     if origin is dict:
         if not isinstance(value, dict):
             return bad("not an object")
-        pairs = {k: _convert(args[1], v, loc + (k,), {}, problems) for k, v in value.items()}
+        each = meta.get("each", {})
+        pairs = {k: _convert(args[1], v, loc + (k,), each, problems) for k, v in value.items()}
         return BAD if any(v is BAD for v in pairs.values()) else pairs
     if dataclasses.is_dataclass(t):
         obj, found = check(t, value, loc)
@@ -148,10 +195,14 @@ def _convert(t: Any, value: Any, loc: Loc, meta: Any, problems: List[Problem]) -
 
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return bad("not a number")
+    if isinstance(value, float) and not math.isfinite(value):
+        return bad("not a finite number")
     if t is int:
         if isinstance(value, float) and not _whole_in_64_bits(value):
             return bad("not a whole number")
         stored: Union[int, float] = int(value)
+        if "one_of" in meta and stored not in meta["one_of"]:
+            return bad("not one of " + ", ".join(str(v) for v in meta["one_of"]))
     else:
         try:
             stored = float(value)
@@ -169,6 +220,18 @@ def check(cls: Type[T], data: Any, loc: Loc = ()) -> Tuple[Optional[T], List[Pro
     fields = dataclasses.fields(cls)
     for f in fields:
         _require_supported(hints[f.name], f"{cls.__name__}.{f.name}")
+        for held in (f.metadata, f.metadata.get("each", {})):
+            if "ge" in held and "gt" in held:
+                raise TypeError(f"both ge and gt on {cls.__name__}.{f.name}")
+        held_type = _optional_inner(hints[f.name]) or hints[f.name]
+        if "one_of" in f.metadata and _is_text_enum(held_type):
+            raise TypeError(f"one_of on a text Enum field: {cls.__name__}.{f.name}")
+        if "one_of" in f.metadata and held_type not in (str, int):
+            raise TypeError(
+                f"one_of on a field that is not text or a whole number: {cls.__name__}.{f.name}"
+            )
+        if "each" in f.metadata and typing.get_origin(held_type) is not dict:
+            raise TypeError(f"each on a field that is not a mapping: {cls.__name__}.{f.name}")
 
     problems: List[Problem] = []
     values: Dict[str, Any] = {}
@@ -182,11 +245,20 @@ def check(cls: Type[T], data: Any, loc: Loc = ()) -> Tuple[Optional[T], List[Pro
             continue
         value = data[f.name]
         if value is None and _optional_inner(t) is None:
-            problems.append(Problem("missing", where, None, "missing"))
+            if not has_default:
+                problems.append(Problem("missing", where, None, "null, a value is required"))
             continue
         stored = _convert(t, value, where, f.metadata, problems)
         if stored is not BAD:
             values[f.name] = stored
+
+    for first, second in getattr(cls, "TOGETHER", ()):
+        if any(p.loc[: len(loc) + 1] in ((*loc, first), (*loc, second)) for p in problems):
+            continue
+        given = [data.get(n) is not None for n in (first, second)]
+        if given[0] != given[1]:
+            gave, lacks = (first, second) if given[0] else (second, first)
+            problems.append(Problem("invalid", loc + (lacks,), None, f"needed with {gave}"))
 
     if problems:
         return None, problems
@@ -200,3 +272,33 @@ def build(cls: Type[T], **values: Any) -> T:
         named = "; ".join(f"{'.'.join(map(str, p.loc))}: {p.reason}" for p in problems)
         raise ValueError(f"{cls.__name__}: {named}")
     return typing.cast(T, obj)
+
+
+EXIT_INPUTS = 3  # the input was read but refused
+
+
+def checked_input(cls: Type[T], data: Any) -> T:
+    """The checked input, or one plain line per problem on stderr and exit 3."""
+    obj, problems = check(cls, data)
+    if problems:
+        print("Error: Invalid input data:", file=sys.stderr)
+        for p in problems:
+            print(f"- {format_problem(p)}", file=sys.stderr)
+        raise SystemExit(EXIT_INPUTS)
+    return typing.cast(T, obj)
+
+
+def read_json_input(path: Optional[Path]) -> Any:
+    """The JSON read from `path`, else from stdin, or one line on stderr and exit 1."""
+    try:
+        if path is not None:
+            return json.loads(path.read_text(encoding="utf-8"))
+        return json.loads(sys.stdin.buffer.read().decode("utf-8"))
+    except (OSError, UnicodeDecodeError) as e:
+        source = "standard input" if path is None else path
+        why = getattr(e, "strerror", None) or e
+        print(f"Error: cannot read {source}: {why}", file=sys.stderr)
+        sys.exit(1)
+    except (ValueError, RecursionError) as e:
+        print(f"Error: Invalid JSON input: {e}", file=sys.stderr)
+        sys.exit(1)

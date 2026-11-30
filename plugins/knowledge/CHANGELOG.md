@@ -1,5 +1,78 @@
 # Changelog
 
+## 2.1.1
+
+- Add `docs/brain-studio.md`: what the Brain Studio is, its members, the hand-offs between them, and how `sofa` uses the brains. No code changes.
+
+## 2.1.0
+
+- `value-ip` is a known brain: `knowledgelib/probe.py` has the pair `("value-ip", "scripts/vip_graph.py")`, so the general check accepts the manifest of the value-ip graph.
+
+## 2.0.0
+
+- Make `knowledge:ask` the bounded local search with one Sonnet reader, page citations, and relevant context.
+- Replace `knowledge:ponder` with a local search and link walk based on the saved `search-then-walk-1` prompt, with citations and fuller context. Remove the draft `knowledge:ask-fast` command.
+- Keep other brain callers unchanged. Both readers exclude remote graphs and do not apply supplied start nodes or neighbor filters. Ponder reports requests that require these features as unsupported, with no page-by-page fallback.
+- Register the adapted ponder as `search-then-walk-3`. Preserve the earlier page-by-page benchmark as historical results; the replacement needs its own measurements.
+- Retire the legacy walk-state evaluator before it starts model sessions. Keep the shared walk API and neighbor judge for direct callers.
+- Keep only `find` and `near` in the local search code. Exclude remote registry entries explicitly and keep the read cache private.
+- Add synthetic 50-, 120-, and 340-page native evaluation datasets and an explicit benchmark runner with checked model IDs and separate answer and grading measurements.
+- Grade benchmark answers with three separate Claude sessions. Keep each raw reply and reject invalid grading records instead of treating them as wrong answers.
+
+## 1.8.0
+
+### Added
+- A new skill, `/knowledge:ask-fast <question>`: a fast ask for the local graphs. The script `scripts/kq.py` searches the graphs with the words of the question before the model starts (`find`). A Sonnet sub-agent (`knowledge:reader-s`, `context: fork`) searches again with the words of the graph, runs one walk from the answer page (`near`), and writes the answer with 8 to 10 context lines. `/knowledge:ask` does not change.
+- `scripts/kq.py` (standard library only) and its settings file `scripts/kq.json`. The skill uses the commands `find` and `near`. The script writes no file in the project: its page cache goes to the temporary folder, or to the folder that `KQ_CACHE` names, and `KQ_CACHE=off` stops it.
+- Limits of `ask-fast`: it reads only the local graphs of `.claude/knowledge.json` (not a graph in another repository), it takes no start nodes from the ask skill of a brain, it names no page path in the answer, and it offers no `knowledge:learn` step.
+- `eval/kq_fixture.py` builds a synthetic graph of 12 pages, and `eval/kq-questions.yaml` holds 6 questions for it. Each name, date and number in them is invented. `tests/test_kq.py` tests `kq.py`, the skill and the agent on that graph with no model call.
+
+## 1.7.0
+
+### Added
+- The general check has a new rule, `K-cite` (WARN; `--strict` gives exit 1). It reads the pages of the folders in the new optional manifest key `cite_folders`, and it warns on 2 classes of text: a line citation with no commit in its sentence (a path and a line such as `file.py:12`, prose such as `line 12` or `lines 3-5`, and a backticked `:12`), and a PR or issue state next to a number (for example `open`, `not on main`, `not merged`, a draft PR) with no date and no commit in its sentence. A graph with no `cite_folders` key, a `null` value, or an empty list gets no `K-cite` warning. A `cite_folders` value that is not a list of strings, or a folder that is not in `id_folders`, gives a `K-manifest` error. The save code keeps the key and never writes it. Sections 6 and 9 of the brain standard say this (STORY-426).
+- The hook keeps each `K-cite` warning only for a changed page, as it does for `K-size`, and it adds the line `K-cite warnings on pages that did not change: <N>.` for the others.
+
+## 1.6.1
+
+### Fixed
+- `knowledge.py brain-check` ended with a traceback (`TypeError: unhashable type`) and no `SKIP` line when the `plugin` or the `save_code` of a manifest was a list or a map, and the check of each later graph did not run. Now it tests that each of the 2 values is text before it puts the pair in the set. A value that is not text (a list, a map, `null`, a number) gives the line `SKIP: brain-check (<graph>: the <field> of manifest.md is not text: <value>)` and exit 1, and the run goes on with the next graph. The general check keeps its `K-manifest` error for the same manifest (STORY-318).
+
+## 1.6.0
+
+### Added
+- A local registry entry can have `"git": false`: git does not keep its folder, so a new clone has no folder until the person runs the setup skill of that brain. `knowledge.py check` gives a `WARN` `K-registry` for such an entry with an absent folder (before, an `ERROR`), and the text gives the steps to fix it. A link into such a graph that does not resolve in that clone gives a `SKIP` `K-link` (before, an `ERROR`). An entry with no `git` key acts as before. A `git` value that is not `true` or `false` is a usage error (exit 2). Sections 5 and 9 of the brain standard say this (STORY-257).
+- `ux-hci-design` is a known brain: `knowledgelib/probe.py` has the pair `("ux-hci-design", "scripts/ux_graph.py")`.
+
+## 1.5.4
+
+### Changed
+- The issue offer of `knowledge:learn` and `knowledge:forget` shows the full issue body, asks a second question that says that `ai-advanced-futures/cc-plugins` is public, and opens the issue only after a yes to the second question (STORY-286). Before, it opened the issue after the first yes, which was to the offer and not to the text. Section 10 of the brain standard says the two steps, and `knowledge:learn` says that the report file holds only the body that the person accepted.
+
+## 1.5.3
+
+### Changed
+- The hidden skill `knowledge:checking` grants only its 2 check commands and `git rev-parse`. Before, it granted the whole shell, and each skill that called it kept the whole shell after the check.
+- New: `knowledge.py brain-check --graph <graph>` runs the check of the save code of each named graph. `brain-check` and `check` take `--root` after the command name too (STORY-282).
+
+## 1.5.2
+
+### Changed
+- `probe-plugin.sh` finds another plugin in the Claude config folder: `$CLAUDE_CONFIG_DIR` when it is set, else `~/.claude`. Before, a session with the variable set found no install of another plugin, and the step that needed it gave no result and no error (STORY-281).
+- `install_place` reads the same folder.
+
+## 1.5.1
+
+### Changed
+- `BRAINS` of `knowledgelib/probe.py` has the pair `business-case` with `scripts/bc_graph.py`, so the manifest check, `K-fresh`, `forget` and the remote save code accept the graph `business-case` (STORY-89). Before, `knowledge.py check` of that graph gave the `K-manifest` ERROR "is not the pair of a known brain".
+
+## 1.5.0
+
+### Changed
+- The plugin finder does not take a plugin from the `.claude/plugins/` folder of the project (STORY-202).
+- New: `knowledge.py brain-root --graph <graph>` prints the root of the brain of a graph. The skills `checking` and `forget` use it.
+- The manifest, the check `K-fresh`, `forget` and the remote save code refuse a plugin name or a `save_code` path that is not the pair of a known brain.
+
 ## 1.4.11
 
 ### Fixed

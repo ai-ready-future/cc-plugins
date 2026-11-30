@@ -21,7 +21,9 @@ from .logbook import append_entries, state_line
 from .page import (Page, dump_page, normalise, safe_load,
                    split_frontmatter)
 from .registry import CLOSED_STATES, DIRECTORY_ORDER, WORK_ITEMS, spec_for_path
+from .schema import path_problems, single_line_problems
 from .status import END as STATUS_END, START as STATUS_START
+from .textsafe import escape_controls
 from .tree import BUNDLES, bundle_dir, iter_pages
 
 COMPUTED_STATES = ("ready", "blocked")
@@ -97,10 +99,36 @@ def require_readable(root: Path, broken: list | None = None) -> None:
     """
     broken = unreadable(root) if broken is None else broken
     if broken:
-        names = ", ".join(str(path.relative_to(root)) for path in broken)
+        names = ", ".join(escape_controls(path.relative_to(root))
+                          for path in broken)
         raise DataError(
             f"the reader cannot use the frontmatter of {names}. "
             f"Run `prd.py check` to see the details.")
+
+
+def require_single_line(root: Path, pages: dict) -> None:
+    """Raise a DataError for each page that holds a line break or another
+    control character in a single-line field (issue 1915).
+
+    `check` reports the same pages as E2, but no workflow runs `check` on
+    `docs/product`, so a hand-edited title would reach a generated file when
+    `regen` runs. regen reads the same rule as E2 (`single_line_problems`), and
+    stops before it writes any file. One line for each page: its path and the
+    field of each finding. The text holds no raw value, only the field name
+    and the code point."""
+    lines = []
+    for path in sorted(pages):
+        problems = (path_problems(path.relative_to(root))
+                    + single_line_problems(pages[path][1]))
+        if problems:
+            lines.append(f"{escape_controls(path.relative_to(root))}: "
+                         f"{'; '.join(problems)}")
+    if lines:
+        raise DataError(
+            "the generated files are not updated: a single-line field holds "
+            "a line break or another control character. A page change made "
+            "before this step is kept. Edit the field, then run "
+            "`prd.py regen`.\n" + "\n".join(lines))
 
 
 def computed_state(frontmatter: dict, bundle_root: Path, pages: dict) -> str | None:
@@ -257,41 +285,65 @@ def differences(root: Path, pages: dict | None = None) -> dict[Path, str]:
             out[path] = GENERATED
     for path in changed:
         out.setdefault(path, COMPUTED_STATE)
+    # The manifest of a bundle that has a page in a folder that its
+    # `id_folders` does not name. `regen --check`, rule E10 and the K-fresh
+    # rule of the general check agree on it. (`standard` imports this module,
+    # so the import is here, the form of init_bundle.py.)
+    from . import standard
+    for manifest in standard.stale_manifests(root):
+        out.setdefault(manifest, GENERATED)
     return out
 
 
 def write(root: Path) -> list[Path]:
+    """Read the tree, plan and write it, all inside 1 write lock.
+
+    The tree is read inside the lock (STORY-441, #1960). A read before the
+    lock can hold an old copy of a page that another writer changes in the
+    meantime, and the plan then writes that old copy back."""
+    with write_lock(root):
+        return write_locked(root)
+
+
+def write_locked(root: Path) -> list[Path]:
+    """`write` with the lock already held by the caller. write_lock is an
+    exclusive create and is not re-entrant, so a writer that holds the lock
+    calls this form."""
     pages, broken = read_tree(root)
     require_readable(root, broken)
-    # regen rewrites pages and appends to log.md, so it takes the same lock as
-    # new, state and drift --write. Without it a regen and a state run
+    require_single_line(root, pages)
+    # regen rewrites pages and appends to log.md, so it runs under the same
+    # lock as new, state and drift --write. Without it a regen and a state run
     # interleave their writes to one page and to one log.
-    with write_lock(root):
-        changes = state_overrides(root, pages)
-        # The log line names the state that was stored, and plan() overwrites
-        # it in place, so it is read here, before plan runs.
-        before = {path: pages[path][1].get("state", "") for path in changes}
-        planned = plan(root, pages)
-        now = datetime.now(timezone.utc)
-        # One read and one write of each log, not one for each change.
-        # append_entry rewrites the whole file, and a regen that unblocks
-        # many items would rewrite the growing log once for each of them.
-        by_bundle = {}
-        for path, wanted in changes.items():
-            bundle, _frontmatter, _body = pages[path]
-            base = bundle_dir(root, bundle)
-            by_bundle.setdefault(base, []).append(
-                state_line(path.stem, str(path.relative_to(base)),
-                           before[path], wanted, REGEN_ACTOR, now))
-        for base, lines in by_bundle.items():
-            append_entries(base / "log.md", lines, now)
-        written = []
-        for path in stale(root, planned):
-            path.unlink()
+    changes = state_overrides(root, pages)
+    # The log line names the state that was stored, and plan() overwrites
+    # it in place, so it is read here, before plan runs.
+    before = {path: pages[path][1].get("state", "") for path in changes}
+    planned = plan(root, pages)
+    now = datetime.now(timezone.utc)
+    # One read and one write of each log, not one for each change.
+    # append_entry rewrites the whole file, and a regen that unblocks
+    # many items would rewrite the growing log once for each of them.
+    by_bundle = {}
+    for path, wanted in changes.items():
+        bundle, _frontmatter, _body = pages[path]
+        base = bundle_dir(root, bundle)
+        by_bundle.setdefault(base, []).append(
+            state_line(path.stem, str(path.relative_to(base)),
+                       before[path], wanted, REGEN_ACTOR, now))
+    for base, lines in by_bundle.items():
+        append_entries(base / "log.md", lines, now)
+    written = []
+    for path in stale(root, planned):
+        path.unlink()
+        written.append(path)
+    for path, text in planned.items():
+        if not path.exists() or path.read_text(encoding="utf-8") != text:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
             written.append(path)
-        for path, text in planned.items():
-            if not path.exists() or path.read_text(encoding="utf-8") != text:
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(text, encoding="utf-8")
-                written.append(path)
+    from . import standard
+    for bundle in BUNDLES:
+        if standard.refresh_id_folders(root, bundle):
+            written.append(bundle_dir(root, bundle) / "manifest.md")
     return sorted(written)

@@ -29,12 +29,14 @@ A path that holds a quote, `$(`, or a backtick breaks the single quotes of the c
 
 ## Workflow
 
+Run each shell command on its own, with no `$(...)`, variable, pipe, `&&` or `;`. Write each value (the session id, each path) in full. The permission check cannot read such a command, and it refuses the command.
+
 ### Step 1 — Resolve the session folder
 
-Make a `session_id` (uuid4). Run this command. It deletes session folders older than 30 days, makes the session folder, and prints its absolute path:
+Run this command. It deletes session folders older than 30 days, makes a new `session_id` (uuid4) and the session folder, and prints the 2 lines `session_id: <uuid4>` and `session_dir: <absolute path>`. Do not make a uuid yourself:
 
 ```bash
-uv run ${CLAUDE_PLUGIN_ROOT}/lib/session_paths.py --resolve '{session_id}' --sweep-days 30
+uv run ${CLAUDE_PLUGIN_ROOT}/lib/session_paths.py --resolve --sweep-days 30
 ```
 
 Clamp `key_facts_per_source` to `FACTS_PER_SOURCE_BOUNDS` of `lib/constants.py` (`[8, 20]`). If you clamp it, print a one-line notice. Then write `session.json` in that folder with `{session_id, draft_path, source_paths, session_dir, started_at, key_facts_per_source}`. `key_facts_per_source` is the clamped value.
@@ -61,7 +63,11 @@ In ONE message, make one `Agent` call for each valid source with `subagent_type:
 uv run ${CLAUDE_PLUGIN_ROOT}/lib/fact_schema.py --validate-session '{session_dir_absolute}'
 ```
 
-Read the JSON from stdout. If no fact file is valid, write `handoff.json` with `status: "failed"` and `failure_reason: "all fact files malformed"` into `{output_dir_override}` (or into `{session_dir_absolute}` if there is no override). Then end with `DONE: grounded-synthesis FAILED: all fact files malformed`. If some are valid, add the malformed sources to `sources_skipped` in `session.json`, each as `{"path": "<source_path>", "reason": "<validation error>"}` as in Step 2, and continue with the valid files. `gap_report.py` turns them into `warnings` in the handoff.
+Read the JSON from stdout. It has 3 arrays: `valid` (files with 1 fact or more), `empty` (good files with 0 facts: the source makes no claim) and `invalid` (malformed files).
+
+If `valid` is empty, write `handoff.json` with `status: "failed"` into `{output_dir_override}` (or into `{session_dir_absolute}` if there is no override). The `failure_reason` is `"no source holds a fact"` when `empty` is not empty, and `"all fact files malformed"` when it is empty. Then end with `DONE: grounded-synthesis FAILED: <failure_reason>`.
+
+Else add each `invalid` source to `sources_skipped` in `session.json` as `{"path": "<source_path>", "reason": "<validation error>"}` as in Step 2, and each `empty` source as `{"path": "<source_path>", "reason": "the source holds no fact: <notes>"}`. Continue with the `valid` files. `gap_report.py` turns each entry into a `warning` in the handoff.
 
 ### Step 5 — Wave 2: coverage check
 

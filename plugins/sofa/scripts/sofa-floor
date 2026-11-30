@@ -1,0 +1,2035 @@
+#!/usr/bin/env python3
+"""sofa-floor: the 3 views of the factory floor (STORY-452). Each view reads 1 snapshot of `sofa-state snapshot take`.
+
+  terminal   the terminal view (the /sofa-dashboard pane shows it with --no-color)
+  artifact   1 self-contained HTML page for the Artifact tool; it holds only the scrubbed snapshot
+  serve      the local live page on 127.0.0.1: a new snapshot and each new hand-off reach it by server-sent events
+
+Each view shows the levels and the words that the snapshot gives, and computes none of them (CONVENTION-04). The 1
+exception is the age of the snapshot against its age limit (CONVENTION-04, STORY-450). The spec is
+docs/superpowers/specs/2026-11-26-STORY-452-the-terminal-view-the-published-artifact-and-the-local-live-page-read-the-same-snapshot-design.md.
+"""
+import argparse
+import html
+import importlib.machinery
+import importlib.util
+import json
+import os
+import re
+import sqlite3
+import subprocess
+import sys
+import threading
+import time
+from datetime import datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlsplit
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+STATE = os.path.join(HERE, "sofa-state")
+_loader = importlib.machinery.SourceFileLoader("sofa_state", STATE)
+sofa_state = importlib.util.module_from_spec(importlib.util.spec_from_loader("sofa_state", _loader))
+_loader.exec_module(sofa_state)
+
+LEVELS = sofa_state.VERDICT_LEVELS  # off, standing by, working, caution, serious, critical (CONVENTION-02)
+# The shape of each level (CONVENTION-02): the terminal glyph, and the glyph of the HTML views.
+TERMINAL_SHAPES = {"off": "·", "standing by": "○", "working": "●", "caution": "◆", "serious": "▲", "critical": "■"}
+HTML_SHAPES = {**TERMINAL_SHAPES, "off": "◌"}
+# The colour of a level on the terminal view (CONVENTION-01 and 02): only caution, serious and critical have a hue;
+# green is only the running word.
+ANSI = {"caution": "33", "serious": "38;5;208", "critical": "31", "running": "32"}
+# The plain words of each reason of a station (the keys of `verdicts.stations.reasons`, STORY-448).
+REASON_WORDS = {
+    "working": "working", "waiting": "waiting", "blocked": "blocked", "blocked_overdue": "blocked too long",
+    "stale_heartbeat": "no heartbeat", "stopped_with_work": "stopped with open work",
+    "ask_blocks_now": "question blocks work now", "ask_blocks_later": "question for later",
+    "ask_overdue": "question waits too long",
+}
+RUN_WORDS = {"running": "Running", "paused": "Paused at a safe point", "not running": "Not running"}
+DEFAULT_MAX_AGE = 1800  # seconds, when the snapshot carries no `health.snapshot_max_age_seconds` (STORY-444)
+TIME_FORM = "%Y-%m-%dT%H:%M:%SZ"
+
+
+class FloorError(Exception):
+    """A failure that the command reports in 1 line, with exit 1."""
+
+
+# --- the snapshot ---
+
+def take_snapshot(a, select=None):
+    """Take 1 snapshot with sofa-state. --snapshot FILE reads that file instead. SELECT (else --select) is the period
+    that the operator selects (STORY-453), passed as `--period`."""
+    if getattr(a, "snapshot", None):
+        try:
+            with open(a.snapshot, encoding="utf-8") as f:
+                return json.load(f)
+        except (OSError, ValueError) as e:
+            raise FloorError(f"cannot read the snapshot file: {type(e).__name__}") from None
+    cmd = [sys.executable, STATE, "snapshot", "take"]
+    if a.db:
+        cmd += ["--db", a.db]
+    if a.config:
+        cmd += ["--config", a.config]
+    select = select if select is not None else getattr(a, "select", None)
+    if select:
+        cmd += ["--period", select]
+    run = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+    if run.returncode != 0:
+        lines = run.stderr.strip().splitlines()
+        raise FloorError(lines[-1] if lines else f"sofa-state snapshot take exited {run.returncode}")
+    return json.loads(run.stdout)
+
+
+def parse_time(text):
+    try:
+        return datetime.strptime(text, TIME_FORM).replace(tzinfo=timezone.utc)
+    except (TypeError, ValueError):
+        return None
+
+
+def age_words(seconds):
+    """An age as 1 short phrase: 45 s, 12 min, 3 h, 2 d."""
+    if seconds < 60:
+        return f"{int(seconds)} s"
+    if seconds < 3600:
+        return f"{int(seconds // 60)} min"
+    if seconds < 86400:
+        return f"{int(seconds // 3600)} h"
+    return f"{int(seconds // 86400)} d"
+
+
+# --- the view model: 1 model for the 3 views ---
+
+def view_model(snap, now, mode):
+    """The view model of SNAP at the time NOW, for MODE (terminal, artifact or live). It copies the levels, the states
+    and the run state of the snapshot, and adds only the words and the age (CONVENTION-04)."""
+    verdicts = snap.get("verdicts") or {}
+    floor = verdicts.get("floor") or {"level": "off", "state": "stopped"}
+    lines = verdicts.get("lines") or []
+    stations = verdicts.get("stations") or []
+    factory = snap.get("factory") or {}
+    run = factory.get("run") if factory.get("run") in RUN_WORDS else "not running"
+    taken = parse_time(snap.get("taken_at"))
+    age = max(0.0, (now - taken).total_seconds()) if taken else None
+    limit = ((snap.get("rules") or {}).get("health") or {}).get("snapshot_max_age_seconds") or DEFAULT_MAX_AGE
+    old = age is not None and age > limit
+    alerts = []
+    since = factory.get("last_handoff_at") or snap.get("taken_at")
+    if run == "not running":
+        alerts.append({"level": "serious", "text": f"The factory is not running. Nothing has moved since "
+                       f"{show_time(since)}. Start the team with /sofa:start."})
+    if old:
+        alerts.append({"level": "caution", "text": f"The snapshot is {age_words(age)} old (limit {age_words(limit)}). "
+                       f"Each figure is as of {show_time(snap.get('taken_at'))}."})
+    if mode == "artifact":
+        alerts.append({"level": "standing by", "text": f"This published page is not live. It shows the snapshot of "
+                       f"{show_time(snap.get('taken_at'))}."})
+    return {
+        "mode": mode,
+        "taken_at": snap.get("taken_at"),
+        "age": age, "limit": limit, "old": old,
+        "run": run, "run_word": RUN_WORDS[run], "last_handoff_at": factory.get("last_handoff_at"),
+        "handoff_age": (max(0.0, (now - parse_time(factory.get("last_handoff_at"))).total_seconds())
+                        if parse_time(factory.get("last_handoff_at")) else None),
+        "alerts": alerts,
+        "dim": old or run == "not running",
+        "floor": {"level": level_of(floor), "state": floor.get("state"),
+                  "sentence": verdict_sentence(level_of(floor), stations, run)},
+        "lines": [{"label": x.get("label"), "level": level_of(x), "state": x.get("state")} for x in lines],
+        "stations": [{"station": x.get("station"), "level": level_of(x), "sessions": x.get("sessions") or 0,
+                      "reasons": reason_phrases(x.get("reasons") or {})} for x in stations],
+        "needs": need_cards(snap),
+        "orders": order_rows(snap),
+        "bays": bay_rows(snap),
+        "quality": snap.get("quality"),
+        "value": snap.get("value"),
+        "cost": snap.get("cost"),
+        "kpis": kpis_with_days(snap),
+        "hitl_live": any(x.get("role") == "hitl" and x.get("state") == "live" for x in snap.get("sessions") or []),
+        "chores": [{"id": x.get("id"), "station": x.get("station"), "item": x.get("item"), "words": x.get("words")}
+                   for x in snap.get("open_chores") or []],
+        "session_rows": [{"name": x.get("name"), "role": x.get("role"), "state": x.get("state")}
+                         for x in snap.get("sessions") or []],
+        "requests": [],
+        "selected": (snap.get("period") or {}).get("selected"),
+        "releases": (snap.get("period") or {}).get("releases") or [],
+        "replay": snap.get("replay"),
+    }
+
+
+
+
+def kpis_with_days(snap):
+    """The KPIs of the snapshot with the days of the selected period (for the words of a range times its days)."""
+    kpis = snap.get("kpis")
+    selected = (snap.get("period") or {}).get("selected")
+    if not kpis or not selected:
+        return kpis
+    return {**kpis, "selected_days": selected.get("days")}
+
+
+def selected_words(sel):
+    """The words of the selected period: its kind and its days (the last day is the day of the second before its end)."""
+    first = (sel.get("from") or "")[:10]
+    last_t = parse_time(sel.get("to"))
+    last = (last_t - timedelta(seconds=1)).strftime("%Y-%m-%d") if last_t else ""
+    if sel.get("kind") == "release":
+        return f"release #{sel.get('release')} ({show_time(sel.get('from'))} to {show_time(sel.get('to'))})"
+    if sel.get("kind") == "day":
+        return f"the day {first}"
+    return f"{'the 7 days' if sel.get('kind') == 'week' else 'dates'} {first} to {last}"
+
+
+def card_periods(items):
+    """The periods of a card in the order of the control: day, week, month, then the selected period when it has one."""
+    names = {x.get("period") for x in items or []}
+    return [k for k in PERIODS + ["selected"] if k in names]
+
+
+def first_period(m):
+    return "selected" if m.get("selected") else "week"
+
+
+def replay_frames(replay):
+    """The floor at each step of the replay (STORY-453): a list of (step, {work order: (state, role)}), the first with
+    step None (the start of the period)."""
+    now = {o.get("id"): (o.get("state"), o.get("role")) for o in (replay or {}).get("start") or []}
+    frames = [(None, dict(now))]
+    for step in (replay or {}).get("steps") or []:
+        now[step.get("id")] = (step.get("to"), step.get("role"))
+        frames.append((step, dict(now)))
+    return frames
+
+
+def replay_stage(state, role):
+    """The stage of the line of a work order in the replay, as `order_rows` gives it: merged and released are the last
+    stage, an open or held state is the stage of its station, and another state is off the line."""
+    if state in ("merged", "released"):
+        return "merged"
+    if sofa_state.STATE_STAGES.get(state) in ("open", "on hold"):
+        return ROLE_STAGES.get(role)
+    return None
+
+
+def replay_counts(frame):
+    """The work orders on each stage of the line in FRAME, in the order of the line, only the stages with one."""
+    counts = {}
+    for state, role in frame.values():
+        stage = replay_stage(state, role)
+        if stage:
+            counts[stage] = counts.get(stage, 0) + 1
+    return [(k, counts[k]) for k in LINE_STAGES if k in counts]
+
+
+def step_words(step):
+    return (f"{show_time(step.get('at'))} · {step.get('id')}: {step.get('from') or 'new'} → {step.get('to')} "
+            f"({step.get('role') or 'no role'})")
+
+
+def select_spec(query):
+    """The --period of a query of the live page (STORY-453): `select` as given, else `kind` with `from`, `to` and
+    `release` of the form of the page. No kind or no date gives None (no period)."""
+    def one(k):
+        v = query.get(k) or [""]
+        return v[0].strip()
+    if one("select"):
+        return one("select")
+    kind, first, last, release = one("kind"), one("from"), one("to"), one("release")
+    if kind in ("day", "week") and first:
+        return f"{kind}:{first}"
+    if kind == "dates" and first:
+        return f"dates:{first}..{last or first}"
+    if kind == "release":
+        return f"release:{release or 'last'}"
+    return None
+
+
+def usd(value):
+    return "not measured" if value is None else f"${value:,.2f}"
+
+
+def cost_lines(cost, period):
+    """The facts of the cost card for PERIOD (STORY-454): the factory total as tokens + people, the tokens, the split by
+    stream, the spend for each landed change, the normal range, the unpriced calls and the estimate label."""
+    p = next((x for x in cost.get("periods") or [] if x.get("period") == period), None)
+    if p is None or cost.get("state") == "not measured":
+        return ["not measured: the line has no cost data"]
+    partial = p.get("unpriced_calls")
+    plus = "+" if partial else ""
+    facts = [f"factory total {usd(p['total_usd'])}{plus} = tokens {usd(p['tokens_usd'])}{plus} + people "
+             f"{usd(p['people_usd'])} ({len(cost.get('people') or [])} people)",
+             f"tokens: {p.get('tokens', 0):,}",
+             "by stream: " + ", ".join(f"{x['stream']} {usd(x['usd'])}" for x in p.get("streams") or [])]
+    facts.append(f"per landed change: {usd(p['usd_per_change'])} ({p['changes_landed']} landed)"
+                 if p.get("usd_per_change") is not None else "per landed change: no change landed")
+    facts.append(f"token spend against its normal range {usd(p['normal_low'])} to {usd(p['normal_high'])}: {p['normal']}"
+                 if p.get("normal_low") is not None else "normal range: not measured (under 7 days of cost data)")
+    if partial:
+        facts.append(f"lower bound: {partial} unpriced call{'s' if partial != 1 else ''} "
+                     f"({', '.join(cost.get('unpriced_models') or []) or 'no model name'})")
+    facts.append(f"{cost.get('estimate')}; prices checked {cost.get('checked_at') or 'never'}")
+    return facts
+
+
+# STORY-455: the periods of the cards, their words, and the colour of a change against the period before (green better,
+# amber the same, red worse: the operator decision of round 2, design record section 3). The arrow and the word carry
+# the meaning, so the colour is never the only mark.
+PERIODS = ["day", "week", "month"]
+PERIOD_WORDS = {"day": "today", "week": "this week", "month": "the last 30 days"}
+BEFORE_WORDS = {"day": "the day before", "week": "the week before", "month": "the 30 days before"}
+# STORY-453: the selected period. Each card has it as the period `selected`, first when the snapshot has it.
+PERIOD_WORDS["selected"] = "the selected period"
+BEFORE_WORDS["selected"] = "the period before"
+CHANGE_ANSI = {"better": "32", "same": "33", "worse": "31"}
+
+
+def change(now, before, more_is_better=True):
+    """The change of a figure against the period before: (arrow, signed text, word), or None when 1 side has no data."""
+    if now is None or before is None:
+        return None
+    delta = round(now - before, 2)
+    if delta == 0:
+        return "●", "same", "same"
+    better = (delta > 0) == more_is_better
+    return ("▲" if delta > 0 else "▼"), f"{'up' if delta > 0 else 'down'} {abs(delta):g}", "better" if better else "worse"
+
+
+SCOPE_WORDS = {"line": "this line", "roadmap": "the whole roadmap"}
+COUNT_WORDS = {"shipped": "shipped", "moved_forward": "moved forward", "stories_finished": "stories finished",
+               "changes_landed": "changes landed"}
+
+
+def value_lines(card, period, scope):
+    """The lines of a value card (STORY-521) for PERIOD and SCOPE: each count with the period before and the change,
+    the supply with its level and word, the next step, the stall, and the changes landed against their normal range."""
+    p = next((x for x in card.get("periods") or [] if x.get("period") == period), None)
+    if p is None:
+        return []
+    c = p["scopes"][scope]
+    lines = []
+    for key in ("shipped", "moved_forward", "stories_finished", "changes_landed"):
+        d = change(c[key], c["previous"][key])
+        lines.append(f"{c[key]} {COUNT_WORDS[key]}" + (f" ({d[0]} {d[1]} against {BEFORE_WORDS[period]}, {d[2]})"
+                                                       if d and d[2] != "same" else
+                                                       f" (same as {BEFORE_WORDS[period]})" if d else ""))
+    if p.get("supply_days") is None:
+        lines.append(f"supply: no pace yet ({p.get('ready', 0)} stories ready)")
+    else:
+        lines.append(f"supply: {p['supply_days']:g} days, {p['supply_word']} ({p['ready']} stories ready)")
+    nxt = card.get("next") or []
+    lines.append("next: " + (" · ".join(f"{x['verb']} {', '.join(x['features'])}" for x in nxt) if nxt else "nothing to do"))
+    if card.get("stalled"):
+        lines.append(card.get("stall_words") or "Stalled")
+    series = [x.get("landed", 0) for x in card.get("landed_series") or []]
+    if card.get("landed_normal_low") is not None:
+        lines.append(f"changes landed, last 7 days: {' '.join(map(str, series))} (normal range "
+                     f"{card['landed_normal_low']:g} to {card['landed_normal_high']:g} a day)")
+    else:
+        lines.append(f"changes landed, last 7 days: {' '.join(map(str, series))} (normal range not measured)")
+    return lines
+
+
+# STORY-450: the label and the unit of each KPI, the rule or the history of its normal range, and the words of its state.
+# The state is a word with a shape (▲ above, ▼ below), so a value outside its range reads the same with no colour.
+KPI_LABELS = {"fix_rate": "fix rate", "open_problems": "open problems now", "token_cost": "token spend",
+              "changes_landed": "changes landed", "supply_days": "supply",
+              "stall_hours": "time since the last landed change"}
+KPI_STATE_WORDS = {"within": "within the normal range", "below": "▼ below the normal range",
+                   "above": "▲ above the normal range"}
+KPI_NO_RANGE = {"fix_rate": "no problem found", "supply_days": "no pace yet", "stall_hours": "no landed change at all"}
+
+
+def kpi_value(kpi, v):
+    if v is None:
+        return "no value"
+    return usd(v) if kpi == "token_cost" else f"{v:g} days" if kpi == "supply_days" else \
+        f"{v:g} h" if kpi == "stall_hours" else f"{v:g}"
+
+
+def kpi_line(kpi, k, period, window, selected_days=None):
+    """The words of 1 KPI (STORY-450, Done when 1): its value, its state against its normal range, and the range with the
+    rule or the history that gives it."""
+    label, value = KPI_LABELS[kpi], kpi_value(kpi, k.get("value"))
+    if k.get("state") not in KPI_STATE_WORDS:
+        why = KPI_NO_RANGE.get(kpi) or f"too little data in the {window} days before"
+        return f"{label} {value}: normal range not measured ({why})"
+    lo, hi = k.get("low"), k.get("high")
+    days = {"day": 1, "week": 7, "month": 30, "selected": selected_days or 1}.get(period, 1)
+    times = f"times {days:g} day{'s' if days != 1 else ''}"
+    if kpi == "fix_rate":
+        rng = f"over {lo:g}, the rule health.fix_rate_red"
+    elif kpi == "supply_days":
+        rng = f"{lo:g} days or more, the rule health.supply_watch_d"
+    elif kpi == "stall_hours":
+        rng = f"under {hi:g} h, the rule health.stream_stall_h"
+    elif kpi == "open_problems":
+        rng = f"{lo:g} to {hi:g}, the 25th to 75th percentile of the {window} days before the last 7"
+    elif kpi == "token_cost":
+        rng = f"{usd(lo)} to {usd(hi)}, the 25th to 75th percentile of the daily token cost of the {window} days before, {times}"
+    else:
+        rng = (f"{lo:g} to {hi:g}, the 25th to 75th percentile of the daily count of the {window} days before the last 7, "
+               f"{times}")
+    return f"{label} {value}: {KPI_STATE_WORDS[k['state']]} ({rng})"
+
+
+def kpi_rows(kpis, card, period, now=True):
+    """The KPIs of CARD: (kpi, state, line) for each KPI of PERIOD (none when PERIOD is None), then, with NOW, each KPI
+    of the time of the snapshot (`now`)."""
+    if not kpis:
+        return []
+    window = kpis.get("normal_days") or 30
+    rows = []
+    for kpi, by_period in ((kpis.get("cards") or {}).get(card) or {}).items():
+        if not isinstance(by_period, dict):
+            continue
+        for when, k in by_period.items():
+            if (when == "now" and now) or (period is not None and when == period):
+                rows.append((kpi, k.get("state"), kpi_line(kpi, k, when, window, kpis.get("selected_days"))))
+    return rows
+
+
+def period_rows(kpis, card, period):
+    """The KPIs of CARD for PERIOD only, for the block of that period of an HTML card."""
+    return kpi_rows(kpis, card, period, now=False)
+
+
+def kpi_html(rows):
+    return ('<ul class="kpis">' + "".join(f'<li data-kpi="{e(kpi)}" data-state="{e(state)}">{e(line)}</li>'
+                                          for kpi, state, line in rows) + '</ul>') if rows else ""
+
+
+def supply_level(card, period):
+    p = next((x for x in card.get("periods") or [] if x.get("period") == period), None) or {}
+    return level_of({"level": p.get("supply_level")})
+
+
+def quality_lines(q, period):
+    """The lines of the quality card for PERIOD: (level, word, the list of facts, the change of the fix rate)."""
+    p = next((x for x in q.get("periods") or [] if x.get("period") == period), None)
+    if p is None:
+        return None
+    facts = []
+    if p.get("fix_rate") is not None:
+        facts.append(f"fix rate {p['fix_rate']:g} ({p['closed']} closed of {p['found']} found)")
+    else:
+        facts.append(f"fix rate not measured ({p.get('closed', 0)} closed of {p.get('found', 0)} found)")
+    facts.append(f"median time to close {p['median_hours']:g} h" if p.get("median_hours") is not None
+                 else "median time to close: no problem closed")
+    series = q.get("open_problems") or []
+    if series:
+        facts.append(f"open problems now {series[-1].get('open')} (last 7 days: "
+                     + " ".join(str(x.get("open")) for x in series) + ")")
+    facts.append(f"escape rate: {q.get('escape_rate')}")
+    facts.append(f"security findings: {q.get('security_findings')}")
+    return level_of(p), p.get("word"), facts, change(p.get("fix_rate"), (p.get("previous") or {}).get("fix_rate"))
+
+
+# STORY-451: the 7 stages of the line, in plain words (design record of PLAN-STORY-666, section 2), and the stage of the
+# station of a work order. A work order of another station is on the floor in its bay, not on the line.
+LINE_STAGES = ["new request", "plan", "spec", "build", "review", "merge", "merged"]
+ROLE_STAGES = {"requests": "new request", "planner": "plan", "specifier": "spec", "designer": "spec",
+               "architect": "spec", "researcher": "spec", "implementer": "build", "tester": "build",
+               "reviewer": "review", "verifier": "review", "security": "review", "code-quality": "review",
+               "business-domain": "review", "ux-quality": "review", "merger": "merge"}
+HELD_STATES = {"waiting", "blocked"}
+
+
+# STORY-463: the description of each station, from the roles table of the ADLC template of the plugin (the columns Starts
+# when, Input and Output). It is plugin text, so a published page holds no text of the repository.
+ADLC_TEMPLATE = os.path.join(HERE, "..", "templates", "ADLC.md")
+
+
+def read_role_table(path=ADLC_TEMPLATE):
+    """{role: (starts when, input, output)} of the roles table of PATH, with no backquote; {} when it cannot be read."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return {}
+    head = next((i for i, x in enumerate(lines) if x.startswith("| Role |")), None)
+    if head is None:
+        return {}
+    names = [c.strip() for c in lines[head].strip("|").split("|")]
+    out = {}
+    for line in lines[head + 2:]:
+        if not line.startswith("|"):
+            break
+        cells = [c.strip().replace("`", "") for c in line.strip("|").split("|")]
+        row = dict(zip(names, cells))
+        if row.get("Role"):
+            out[row["Role"]] = (row.get("Starts when", ""), row.get("Input", ""), row.get("Output", ""))
+    return out
+
+
+ROLE_TABLE = read_role_table()
+
+
+def station_about(role):
+    found = ROLE_TABLE.get(role)
+    if not found:
+        return "No description: the role is not in the roles table of the plugin."
+    return f"Starts when: {found[0]}. Input: {found[1]}. Output: {found[2]}."
+
+
+def order_summary(rid, summary):
+    """The summary of the work of a work order: its own summary (`item set --summary`), else the words of its id: the
+    step of a roadmap item or of a PR (`STORY-3-build` -> `build of STORY-3`), else the id."""
+    if summary:
+        return summary
+    m = re.match(r"((?:PLAN-)?(?:STORY|FEATURE|MILESTONE)-[0-9]+|PR-[0-9]+)-(.+)", rid or "")
+    if m:
+        return f"{m.group(2)} of {m.group(1).replace('PR-', 'PR ')}"
+    return rid
+
+
+def waits_words(kind, name):
+    if kind == "station":
+        return f"waits for the {name} station"
+    if kind == "person":
+        return "waits for a person"
+    if kind == "chore":
+        return f"waits for chore {name}"
+    return "waits for nothing"
+
+
+def order_facts(o, held_by=False):
+    """The facts of a work order in a station (STORY-463, Done when 2): the id, the roadmap item, the summary, the work
+    type, the state, the PR, and what it waits for, or the station that holds it."""
+    return " · ".join([o["id"], o["roadmap"] or "no roadmap item", o["summary"], o["work_type"] or "no work type",
+                       o["state"] or "no state", f"PR {o['pr']}" if o["pr"] else "no PR",
+                       f"held by the {o['station'] or 'no'} station" if held_by else o["waits"]])
+
+
+def station_orders(m, name):
+    """The active work orders of the station NAME, blocked first (CONVENTION-06), and the active work orders that wait
+    on it and that another station holds (STORY-463, Done when 3)."""
+    def key(o):
+        return (o["state"] != "blocked", not o["held"], o["id"])
+    mine = sorted((o for o in m["orders"] if o["station"] == name and o["open"]), key=key)
+    others = sorted((o for o in m["orders"] if o["open"] and o["station"] != name and o["waits_kind"] == "station"
+                     and o["waits_on"] == name), key=key)
+    return mine, others
+
+
+def order_rows(snap):
+    """Each work order of the snapshot (an item that is not a roadmap row): its state, its stage of the line, its station
+    and session, and the level and reason that the verdicts give it (only sofa-state judges, CONVENTION-04). A closed
+    work order has no level of its own: it is off. A work order whose story has an open hitl card links to that card."""
+    role = {x.get("name"): x.get("role") for x in snap.get("sessions") or []}
+    judged = {o.get("id"): o for o in (snap.get("verdicts") or {}).get("orders") or []}
+    card = {}
+    for n in snap.get("needs") or []:
+        if n.get("work_order"):
+            card.setdefault(n["work_order"], n.get("id"))
+    rows = []
+    for item in snap.get("items") or []:
+        rid = item.get("id")
+        if not rid or sofa_state._ROADMAP_ID.fullmatch(rid):
+            continue
+        station = role.get(item.get("session"))
+        state = item.get("state")
+        stage = "merged" if state in ("merged", "released") else (
+            ROLE_STAGES.get(station) if item.get("stage") in ("open", "on hold") else None)
+        verdict = judged.get(rid) or {}
+        reason = next(iter(verdict.get("reasons") or {}), None)
+        roadmap = re.match(r"(?:PLAN-)?(?:STORY|FEATURE|MILESTONE)-[0-9]+", rid)
+        rows.append({"id": rid, "state": state, "stage": stage, "station": station, "session": item.get("session"),
+                     "roadmap": roadmap.group(0) if roadmap else None,
+                     "summary": order_summary(rid, item.get("summary")), "work_type": item.get("work_type"),
+                     "waits_kind": item.get("waits_on_kind"), "waits_on": item.get("waits_on"),
+                     "waits": waits_words(item.get("waits_on_kind"), item.get("waits_on")),
+                     "pr": item.get("pr"), "updated_at": item.get("updated_at"), "level": level_of(verdict),
+                     "reason": REASON_WORDS.get(reason, "") if reason else "",
+                     "held": state in HELD_STATES, "open": item.get("stage") in ("open", "on hold"),
+                     "card": card.get(rid)})
+    return rows
+
+
+def bay_rows(snap):
+    """1 bay for each session: its name, station, state, the level of its station and its open work order."""
+    level = {x.get("station"): level_of(x) for x in (snap.get("verdicts") or {}).get("stations") or []}
+    work = {}
+    for item in snap.get("items") or []:
+        if item.get("session") and item.get("stage") in ("open", "on hold"):
+            work.setdefault(item["session"], item.get("id"))
+    return [{"name": x.get("name"), "station": x.get("role") or sofa_state.NO_ROLE, "state": x.get("state"),
+             "level": level.get(x.get("role") or sofa_state.NO_ROLE, "off"), "order": work.get(x.get("name"))}
+            for x in snap.get("sessions") or [] if x.get("name")]
+
+
+def order_action(o):
+    """What happens to a held work order: its hitl card, or the factory team (design record, section 6, rule 4)."""
+    if not o["held"]:
+        return ""
+    return f"Answer card {o['card']} on the overview." if o["card"] else "The factory team resolves this."
+
+CHANNEL_WORDS = {"slack": "Slack", "claude": "the hitl session"}
+
+
+def need_cards(snap):
+    """The needs-you list (STORY-449): the order, the level, the new mark, the station, the work order and the wait of
+    the key `needs`, with the words of each card from `open_asks` (STORY-458). The option that hitl recommends comes
+    first, with its reason (design record of PLAN-STORY-666, section 6, rule 5)."""
+    asks = {a.get("id"): a for a in snap.get("open_asks") or []}
+    cards = []
+    for n in snap.get("needs") or []:
+        ask = asks.get(n.get("id")) or {}
+        # Each option keeps its number of the card (STORY-462): the answer names it, whatever the order on the page.
+        options = sorted(({**o, "number": i + 1} for i, o in enumerate(ask.get("options") or [])),
+                         key=lambda o: not o.get("recommended"))
+        cards.append({"id": n.get("id"), "level": level_of(n), "new": bool(n.get("new")), "station": n.get("station"),
+                      "work_order": n.get("work_order"), "waited": n.get("waited_seconds"),
+                      "question": ask.get("question"), "options": options, "reason": ask.get("reason"),
+                      "channel": CHANNEL_WORDS.get(ask.get("channel")), "typed": ask.get("answer") == "typed"})
+    return cards
+
+
+# STORY-462: the route of an answer of the operator to hitl. CONSTRAINT-04: the view sends the answer to the hitl station
+# by the route of an answer in the hitl terminal, writes no row to the state store and makes no call to Slack. A page
+# cannot type in a terminal, so:
+# - the published artifact gives the answer line to paste into the hitl session (CONVENTION-09);
+# - the live page puts the same answer line in a request file of the inbox of hitl (a folder next to the store, not the
+#   store), and hitl takes it at each turn of its loop (`sofa-floor inbox take`) and handles it as a line typed in its
+#   terminal, then gives its 1-line reply (`sofa-floor inbox reply`). The request is `sent`, then `taken`, then `done`.
+INBOX = "hitl-inbox"
+REQUEST_STATES = {"sent": "sent", "taken": "hitl has it", "done": "done"}
+_REQUEST_ID = re.compile(r"[0-9a-f]{16}")
+_ANSWER_TEXT = re.compile(r"[^\x00-\x1f\x7f]{1,500}")
+
+
+# STORY-464: each action of the page is 1 request of 1 kind; hitl sends a chore done on to the chores station and a
+# restart on to the orchestrator.
+REQUEST_KINDS = ["answer", "chore_done", "restart"]
+
+
+def chore_line(chore, station):
+    return f"Chore {chore} is done: the operator marked it done on the floor page. Station: {station or 'none'}."
+
+
+def restart_line(session, role):
+    return f"Restart the stopped session {session} of the {role or 'no'} station."
+
+
+def answer_line(question, number=None, words=None, typed=None, condition=None):
+    """The answer of the operator, in the words that hitl reads in its terminal and in its inbox (1 form for both)."""
+    what = f"option {number} ({words})" if number is not None else f"in words: {typed}"
+    return f"Answer to {question}: {what}. Condition: {condition or 'none'}."
+
+
+def inbox_dir(store):
+    return os.path.join(os.path.dirname(os.path.abspath(store)), INBOX)
+
+
+def read_inbox(folder):
+    """Each request of the inbox, the oldest first. A file that is not a request is left out."""
+    out = []
+    try:
+        names = sorted(os.listdir(folder))
+    except OSError:
+        return []
+    for name in names:
+        if not name.endswith(".json") or not _REQUEST_ID.fullmatch(name[:-5]):
+            continue
+        try:
+            with open(os.path.join(folder, name), encoding="utf-8") as f:
+                req = json.load(f)
+        except (OSError, ValueError):
+            continue
+        if isinstance(req, dict) and req.get("state") in REQUEST_STATES:
+            out.append(req)
+    # The order in which the page sent them: the second, then the nanoseconds of the send (`sent_ns`).
+    return sorted(out, key=lambda r: (r.get("at") or "", r.get("sent_ns") or 0, r.get("id") or ""))
+
+
+def write_request(folder, req):
+    """Write 1 request file (mode 600) through a temporary file, so hitl never reads half a request."""
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    path = os.path.join(folder, f"{req['id']}.json")
+    tmp = f"{path}.tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(req, f, sort_keys=True)
+    os.replace(tmp, path)
+
+
+def request_target(r):
+    return r.get("target") or r.get("question")
+
+
+def open_request(requests, target, kind="answer"):
+    """The request of KIND for TARGET (a question, a chore or a session) that hitl has not done yet, or None."""
+    return next((r for r in reversed(requests) if request_target(r) == target and (r.get("kind") or "answer") == kind
+                 and r.get("state") != "done"), None)
+
+
+def last_done(requests, target, kind="answer"):
+    return next((r for r in reversed(requests) if request_target(r) == target and (r.get("kind") or "answer") == kind
+                 and r.get("state") == "done"), None)
+
+
+def make_action_request(snap, kind, form, now):
+    """The request of a chore done or of a restart (STORY-464, Done when 2 and 3), or (HTTP code, words) for a refusal.
+    The view checks only that the chore is open or that the session is stopped: the chores station marks the chore done,
+    and the orchestrator restarts the session."""
+    def one(k):
+        return ((form.get(k) or [""])[0]).strip()
+    if not any(x.get("role") == "hitl" and x.get("state") == "live" for x in snap.get("sessions") or []):
+        return 409, "hitl does not run, so this page sends nothing. Answer in Slack or in the hitl session."
+    if kind == "chore_done":
+        target = one("chore")
+        chore = next((x for x in snap.get("open_chores") or [] if x.get("id") == target), None)
+        if chore is None:
+            return 400, "That chore is not open."
+        line = chore_line(target, chore.get("station"))
+    else:
+        target = one("session")
+        row = next((x for x in snap.get("sessions") or [] if x.get("name") == target), None)
+        if row is None or row.get("state") == "live":
+            return 400, "That session is not a stopped session of the team."
+        line = restart_line(target, row.get("role"))
+    return {"id": os.urandom(8).hex(), "kind": kind, "target": target, "question": None, "line": line,
+            "at": now.strftime("%Y-%m-%dT%H:%M:%SZ"), "sent_ns": time.time_ns(), "state": "sent", "taken_at": None,
+            "reply": None}
+
+
+def make_request(snap, form, now):
+    """The request of an answer of the page (STORY-462, Done when 2 and 3), or (HTTP code, words) for a refusal. It
+    checks only the form of the answer: hitl decides the card, and the view chooses no option (Done when 4)."""
+    def one(k):
+        return ((form.get(k) or [""])[0]).strip()
+    question = one("question")
+    asks = {a.get("id"): a for a in snap.get("open_asks") or []}
+    if question not in {n.get("id") for n in snap.get("needs") or []} or question not in asks:
+        return 400, "That question is not open in the needs-you list."
+    if not any(x.get("role") == "hitl" and x.get("state") == "live" for x in snap.get("sessions") or []):
+        return 409, "hitl does not run, so this page sends nothing. Answer in Slack or in the hitl session."
+    options = asks[question].get("options") or []
+    option, typed, condition = one("option"), one("typed"), one("condition")
+    if bool(option) == bool(typed):
+        return 400, "Choose 1 option or type an answer, not both and not neither."
+    if option and not (option.isdigit() and 1 <= int(option) <= len(options)):
+        return 400, "That option is not an option of the card."
+    for text in (typed, condition):
+        if text and not _ANSWER_TEXT.fullmatch(text):
+            return 400, "An answer or a condition is 1 line of at most 500 characters."
+    number = int(option) if option else None
+    words = options[number - 1].get("words") if number else None
+    return {"id": os.urandom(8).hex(), "kind": "answer", "target": question, "question": question, "option": number,
+            "typed": typed or None, "condition": condition or None,
+            "line": answer_line(question, number, words, typed, condition),
+            "at": now.strftime("%Y-%m-%dT%H:%M:%SZ"), "sent_ns": time.time_ns(), "state": "sent", "taken_at": None,
+            "reply": None}
+
+
+def send_request(snap, folder, kind, form, now):
+    """Send 1 request of KIND (STORY-462, STORY-464, STORY-465) to the inbox of hitl in FOLDER: (303, request id), or
+    (HTTP code, words) for a refusal. The live page and the terminal view use it, so both views take 1 route. It writes
+    1 request file: no row of the state store, no session, no call to Slack (CONSTRAINT-04)."""
+    if snap is None:
+        return 503, "The snapshot is not loaded yet."
+    field = {"answer": "question", "chore_done": "chore", "restart": "session"}[kind]
+    target = ((form.get(field) or [""])[0]).strip()
+    if open_request(read_inbox(folder), target, kind):
+        return 409, (f"An answer to {target} is already with hitl." if kind == "answer" else
+                     f"A request for {target} is already with hitl.")
+    req = make_request(snap, form, now) if kind == "answer" else make_action_request(snap, kind, form, now)
+    if isinstance(req, tuple):
+        return req
+    write_request(folder, req)
+    return 303, req["id"]
+
+
+def cmd_inbox(a):
+    """`sofa-floor inbox take|reply|list` (STORY-462): the commands of hitl on its inbox. take prints each sent request
+    as 1 JSON line and marks it taken; reply gives the 1-line reply of hitl and marks the request done."""
+    folder = inbox_dir(store_path(a))
+    now = now_of(a).strftime("%Y-%m-%dT%H:%M:%SZ")
+    if a.action == "list":
+        for req in read_inbox(folder):
+            print(json.dumps(req, sort_keys=True))
+        return 0
+    if a.action == "take":
+        for req in read_inbox(folder):
+            if req["state"] == "sent":
+                req.update(state="taken", taken_at=now)
+                write_request(folder, req)
+                print(json.dumps({"id": req["id"], "kind": req.get("kind") or "answer", "target": request_target(req),
+                                  "question": req.get("question"), "line": req["line"], "at": req["at"]},
+                                 sort_keys=True))
+        return 0
+    if not (a.id and _REQUEST_ID.fullmatch(a.id)) or not (a.text and _ANSWER_TEXT.fullmatch(a.text)):
+        print("sofa-floor: inbox reply needs --id of a request and --text of 1 line of at most 500 characters",
+              file=sys.stderr)
+        return 2
+    req = next((r for r in read_inbox(folder) if r.get("id") == a.id), None)
+    if req is None:
+        print("sofa-floor: no request with that id in the inbox of hitl", file=sys.stderr)
+        return 1
+    req.update(state="done", reply=a.text)
+    write_request(folder, req)
+    return 0
+
+
+def need_facts(c):
+    """The facts line of 1 need: its id, the new mark, its wait, its station, its work order, and where hitl asked."""
+    facts = [c["id"] or "?"] + (["NEW"] if c["new"] else [])
+    facts.append(f"waited {age_words(c['waited'])}" if c["waited"] is not None else "wait unknown")
+    facts.append(f"at the {c['station']}" if c["station"] else "no station")
+    facts += [f"work order {c['work_order']}"] if c["work_order"] else []
+    facts += [f"asked in {c['channel']}"] if c["channel"] else []
+    return facts
+
+
+def need_action(c):
+    """The action line: where to answer. An answer from the page comes with the actions of the floor."""
+    where = c["channel"] or "Slack or the hitl session"
+    return f"Answer it in {where}" + (" with your own words." if c["typed"] else ".")
+
+
+def level_of(x):
+    return x.get("level") if x.get("level") in LEVELS else "off"
+
+
+def show_time(text):
+    t = parse_time(text)
+    return t.strftime("%Y-%m-%d %H:%M UTC") if t else "an unknown time"
+
+
+def reason_phrases(reasons):
+    return [f"{n} {REASON_WORDS.get(k, k.replace('_', ' '))}" for k, n in reasons.items() if n]
+
+
+def verdict_sentence(level, stations, run):
+    """1 sentence that names the scope of the verdict (design record, section 2, part 2)."""
+    working = sum((x.get("reasons") or {}).get("working", 0) for x in stations)
+    sessions = f"{working} session{'s' if working != 1 else ''} work{'s' if working == 1 else ''}."
+    worst = [x for x in stations if level_of(x) == level]
+    if LEVELS.index(level) >= LEVELS.index("caution") and worst:
+        where = " and ".join(f"the {x.get('station')}" for x in worst[:2]) + (" and more" if len(worst) > 2 else "")
+        why = ", ".join(reason_phrases({k: v for k, v in (worst[0].get("reasons") or {}).items() if k != "working"}))
+        tail = " The factory has not stopped." if run != "not running" else ""
+        return f"{level.capitalize()} at {where}: {why or level}. {sessions}{tail}"
+    return f"{level.capitalize()}. {sessions}"
+
+
+# --- the terminal view ---
+
+def paint(text, key, color):
+    return f"\033[{ANSI[key]}m{text}\033[0m" if color and key in ANSI else text
+
+
+def text_level(level, color):
+    return paint(f"{TERMINAL_SHAPES[level]} {level}", level, color)
+
+
+# STORY-456: the executive brief. It has at most BRIEF_MAX_LINES lines: at most BRIEF_LINES verdicts of lines and
+# BRIEF_NEEDS needs, each with 1 line for the rest. It gives levels, counts, money and the station of a need, and no
+# session name, no words of a card, no summary and no path (CONSTRAINT-01).
+BRIEF_MAX_LINES = 40
+BRIEF_LINES = 5
+BRIEF_NEEDS = 3
+
+
+def brief_period_words(m, period):
+    if period == "selected" and m.get("selected"):
+        return selected_words(m["selected"])
+    return f"{PERIOD_WORDS[period]} (to {show_time(m['taken_at'])})"
+
+
+def brief_value(card, period):
+    p = next((x for x in card.get("periods") or [] if x.get("period") == period), None)
+    if p is None:
+        return f"- {card['stream'].capitalize()}: not measured"
+    c = p["scopes"]["roadmap"]
+    parts = []
+    for key in ("shipped", "moved_forward", "stories_finished", "changes_landed"):
+        d = change(c[key], c["previous"][key])
+        parts.append(f"{c[key]} {COUNT_WORDS[key]}" + (f" ({d[1]})" if d and d[2] != "same" else ""))
+    supply = (f"supply {p['supply_days']:g} days, {p['supply_word']}" if p.get("supply_days") is not None
+              else "supply: no pace yet")
+    return f"- {card['stream'].capitalize()}: {', '.join(parts)}; {supply}"
+
+
+def brief_cost(cost, period):
+    p = next((x for x in (cost or {}).get("periods") or [] if x.get("period") == period), None)
+    if p is None or (cost or {}).get("state") == "not measured":
+        return ["- Not measured: the line has no cost data."]
+    plus = "+" if p.get("unpriced_calls") else ""
+    out = [f"- Factory total {usd(p['total_usd'])}{plus} = tokens {usd(p['tokens_usd'])}{plus} + people "
+           f"{usd(p['people_usd'])}"]
+    out.append(f"- Per landed change: {usd(p['usd_per_change'])} ({p['changes_landed']} landed)"
+               if p.get("usd_per_change") is not None else "- Per landed change: no change landed")
+    if p.get("unpriced_calls"):
+        out.append(f"- Lower bound: {p['unpriced_calls']} calls of a model with no price")
+    return out
+
+
+def brief_quality(q, period):
+    p = next((x for x in (q or {}).get("periods") or [] if x.get("period") == period), None)
+    if p is None:
+        return ["- Not measured."]
+    rate = (f"fix rate {p['fix_rate']:g} ({p['word']}): {p['closed']} closed of {p['found']} found"
+            if p.get("fix_rate") is not None else f"fix rate: {p.get('word') or 'not measured'}")
+    series = (q or {}).get("open_problems") or []
+    now = f"; open problems now {series[-1].get('open')}" if series else ""
+    return [f"- {rate.capitalize()}{now}", f"- Escape rate: {q.get('escape_rate')}; security findings: "
+            f"{q.get('security_findings')}"]
+
+
+def render_brief(m, period):
+    """The executive brief of 1 period (STORY-456): the verdict of the floor and of each line, the value of each
+    stream (the whole roadmap, with the change against the period before), the cost at list prices, the quality rates,
+    and the open needs. Markdown, at most BRIEF_MAX_LINES lines."""
+    out = [f"# Factory brief: {brief_period_words(m, period)}", "",
+           f"Snapshot of {show_time(m['taken_at'])}. Each figure comes from the snapshot of the line.", "",
+           "## Verdict", f"- Floor: {m['floor']['level']}. {m['floor']['sentence']}"]
+    for line in m["lines"][:BRIEF_LINES]:
+        out.append(f"- Line {line['label']}: {line['level']} ({line['state']})")
+    if len(m["lines"]) > BRIEF_LINES:
+        out.append(f"- and {len(m['lines']) - BRIEF_LINES} more lines")
+    out += ["", "## Value (the whole roadmap)"]
+    cards = (m.get("value") or {}).get("cards") or []
+    out += [brief_value(c, period) for c in cards] or ["- Not measured."]
+    out += ["", "## Cost (estimate at API list prices, not the bill)"] + brief_cost(m.get("cost"), period)
+    out += ["", "## Quality"] + brief_quality(m.get("quality"), period)
+    needs = m["needs"]
+    out += ["", f"## Open needs ({len(needs)})" if needs else "## Open needs: none"]
+    for c in needs[:BRIEF_NEEDS]:
+        wait = f"waited {age_words(c['waited'])}" if c["waited"] is not None else "wait unknown"
+        out.append(f"- {c['level']} at the {c['station'] or 'no'} station, {wait}"
+                   + (f", work order {c['work_order']}" if c["work_order"] else ""))
+    if len(needs) > BRIEF_NEEDS:
+        out.append(f"- and {len(needs) - BRIEF_NEEDS} more needs")
+    assert len(out) <= BRIEF_MAX_LINES, len(out)
+    return "\n".join(out) + "\n"
+
+
+def cmd_brief(a):
+    snap = take_snapshot(a)
+    m = view_model(snap, now_of(a), "terminal")
+    if a.period == "selected" and not m["selected"]:
+        print("sofa-floor: the snapshot has no selected period; give --select", file=sys.stderr)
+        return 2
+    text = render_brief(m, a.period or first_period(m))
+    if a.out:
+        folder = os.path.dirname(os.path.abspath(a.out))
+        os.makedirs(folder, exist_ok=True)
+        with open(a.out, "w", encoding="utf-8") as f:
+            f.write(text)
+        print(f"brief: {a.out}")
+    else:
+        sys.stdout.write(text)
+    return 0
+
+
+def render_text_replay(m):
+    """The replay of the period in the terminal (STORY-453, Done when 3): the line at the start, then each step and the
+    line after it."""
+    r = m.get("replay") or {}
+    frames = replay_frames(r)
+    out = [f"REPLAY {show_time(r.get('from'))} to {show_time(r.get('to'))} ({len(frames) - 1} steps)"
+           + (" — the first steps only" if r.get("cut") else "")]
+
+    def line(frame):
+        return ", ".join(f"{k} {n}" for k, n in replay_counts(frame)) or "no work order on the line"
+    out.append(f"  at the start: {line(frames[0][1])}")
+    for step, frame in frames[1:]:
+        out.append(f"  {step_words(step)}")
+        out.append(f"      line: {line(frame)}")
+    return "\n".join(out) + "\n"
+
+
+def render_text_floor(m, color):
+    """The terminal view of the floor (STORY-451): the line with the work orders of each stage, the hold row and the
+    bays."""
+    out = [f"FLOOR    {text_level(m['floor']['level'], color)}  {m['floor']['sentence']}", "", "THE LINE"]
+    for stage in LINE_STAGES:
+        here = [o for o in m["orders"] if o["stage"] == stage]
+        marks = ", ".join(f"{TERMINAL_SHAPES[o['level']]} {o['id']}" for o in here) or "-"
+        out.append(f"  {stage:<12} {marks}")
+    held = [o for o in m["orders"] if o["held"] and o["open"]]
+    out += ["", f"HELD ({len(held)})" if held else "HELD: none"]
+    for o in held:
+        out.append(f"  {text_level(o['level'], color)}  {o['id']} · {o['state']} · at the {o['station'] or 'no station'}"
+                   f" · {o['reason']} · {order_action(o)}")
+    out += ["", "BAYS"]
+    for b in m["bays"]:
+        out.append(f"  {text_level(b['level'], color)}  {b['name']} ({b['station']}, {b['state']})"
+                   + (f" · work order {b['order']}" if b["order"] else " · free"))
+    return "\n".join(out) + "\n"
+
+
+def render_text_station(m, name, color):
+    """The terminal view of 1 station: its level and reasons, then its active work orders, blocked first
+    (CONVENTION-06)."""
+    x = next((x for x in m["stations"] if x["station"] == name), None)
+    if x is None:
+        raise FloorError(f"no station {name} in the snapshot")
+    out = [f"STATION  {text_level(x['level'], color)}  {name} · {x['sessions']} session"
+           f"{'s' if x['sessions'] != 1 else ''} · {', '.join(x['reasons']) or 'no reason'}",
+           f"ABOUT    {station_about(name)}", ""]
+    mine, others = station_orders(m, name)
+    out.append(f"ACTIVE WORK ORDERS ({len(mine)})" if mine else "ACTIVE WORK ORDERS: none")
+    for o in mine:
+        out.append(f"  {text_level(o['level'], color)}  {order_facts(o)}"
+                   + (f" · {o['reason']}" if o["reason"] else "") + (f" · {order_action(o)}" if o["held"] else ""))
+    out.append("")
+    out.append(f"WAITING ON THIS STATION ({len(others)})" if others else "WAITING ON THIS STATION: none")
+    for o in others:
+        out.append(f"  {text_level(o['level'], color)}  {order_facts(o, held_by=True)}")
+    chores = [c for c in m.get("chores") or [] if c["station"] == name]
+    out.append("")
+    out.append(f"OPEN CHORES ({len(chores)})" if chores else "OPEN CHORES: none")
+    for c in chores:
+        out.append(f"  {c['id']} · {c['words'] or ''} · the {name} station waits")
+        out.append(f"      to mark it done, paste into the hitl session: {chore_line(c['id'], name)}")
+    stopped = [x for x in m.get("session_rows") or [] if x["role"] == name and x["state"] != "live"]
+    out.append("")
+    out.append(f"STOPPED SESSIONS ({len(stopped)})" if stopped else "STOPPED SESSIONS: none")
+    for x in stopped:
+        out.append(f"  {x['name']} · {x['state'] or 'no state'}")
+        out.append(f"      to ask for a restart, paste into the hitl session: {restart_line(x['name'], name)}")
+    return "\n".join(out) + "\n"
+
+
+def render_text_order(m, rid, color):
+    """The terminal view of 1 work order: its level and the reason that gives it, its state, stage and station."""
+    o = next((o for o in m["orders"] if o["id"] == rid), None)
+    if o is None:
+        raise FloorError(f"no work order {rid} in the snapshot")
+    out = [f"ORDER    {text_level(o['level'], color)}  {rid}" + (f" · {o['reason']}" if o["reason"] else ""),
+           f"  state {o['state']} · stage {o['stage'] or 'not on the line'} · station {o['station'] or 'none'}"
+           f" · session {o['session'] or 'none'}" + (f" · PR {o['pr']}" if o["pr"] else ""),
+           f"  updated {show_time(o['updated_at'])}"]
+    if o["held"]:
+        out.append(f"  {order_action(o)}")
+    return "\n".join(out) + "\n"
+
+
+def render_text(m, color):
+    """The terminal view. Each level has its shape and its word, so the view reads the same with no colour."""
+    out = []
+    run_mark = paint("● " + m["run_word"], "running", color) if m["run"] == "running" else \
+        ("○ " if m["run"] == "paused" else "· ") + m["run_word"]
+    handoff = f"last hand-off {show_time(m['last_handoff_at'])}" if m["last_handoff_at"] else "no hand-off yet"
+    age = f"{age_words(m['age'])} old" if m["age"] is not None else "age unknown"
+    out.append(f"FACTORY  {run_mark}  ·  {handoff}  ·  snapshot {show_time(m['taken_at'])} ({age})")
+    if m.get("selected"):
+        out.append(f"PERIOD   {selected_words(m['selected'])} (each value covers it; the period before has the same "
+                   "length)")
+    for alert in m["alerts"]:
+        out.append(f"  {paint(TERMINAL_SHAPES[alert['level']] + ' ' + alert['level'].upper(), alert['level'], color)}  "
+                   f"{alert['text']}")
+    f = m["floor"]
+    out.append("")
+    out.append(f"VERDICT  {paint(TERMINAL_SHAPES[f['level']] + ' ' + f['level'], f['level'], color)}  {f['sentence']}")
+    for line in m["lines"]:
+        out.append(f"LINE     {paint(TERMINAL_SHAPES[line['level']] + ' ' + line['level'], line['level'], color)}  "
+                   f"{line['label']} ({line['state']})")
+    out.append("")
+    out.append(f"NEEDS YOU ({len(m['needs'])})" if m["needs"] else "NEEDS YOU: nothing waits for a person.")
+    for c in m["needs"]:
+        out.append(f"  {paint(TERMINAL_SHAPES[c['level']] + ' ' + c['level'], c['level'], color)}  "
+                   + " · ".join(need_facts(c)))
+        if c["question"]:
+            out.append(f"      {c['question']}")
+        for o in c["options"]:
+            mark = "★ recommended: " if o.get("recommended") else "· "
+            reason = f" ({c['reason']})" if o.get("recommended") and c["reason"] else ""
+            out.append(f"      {mark}{o.get('words')}{reason}")
+        out.append(f"      {need_action(c)}")
+        how = "--option <number> or --words <text>" if c["options"] else "--words <text>"
+        out.append(f"      to answer here: sofa-floor terminal answer {c['id']} {how}")
+    v = m.get("value")
+    for card in (v or {}).get("cards") or []:
+        level = supply_level(card, m.get("period", "week"))
+        out.append("")
+        out.append(f"{card['stream'].upper()} ({PERIOD_WORDS[m.get('period', 'week')]}, {SCOPE_WORDS[m.get('scope', 'line')]})"
+                   f"  {paint(TERMINAL_SHAPES[level] + ' ' + level, level, color)}")
+        for line in value_lines(card, m.get("period", "week"), m.get("scope", "line")):
+            out.append(f"  {line}")
+        for _, _, line in kpi_rows(m.get("kpis"), card["stream"], m.get("period", "week")):
+            out.append(f"  {line}")
+    q = m.get("quality")
+    lines = quality_lines(q, m.get("period", "week")) if q else None
+    if lines:
+        level, word, facts, delta = lines
+        out.append("")
+        out.append(f"QUALITY ({PERIOD_WORDS[m.get('period', 'week')]})  {paint(TERMINAL_SHAPES[level] + ' ' + level, level, color)}"
+                   f"  {word}")
+        for fact in facts:
+            out.append(f"  {fact}")
+        if delta:
+            arrow, text, word2 = delta
+            mark = f"{arrow} {text} ({word2})"
+            out.append(f"  against {BEFORE_WORDS[m.get('period', 'week')]}: "
+                       + (f"\033[{CHANGE_ANSI[word2]}m{mark}\033[0m" if color else mark))
+        else:
+            out.append(f"  against {BEFORE_WORDS[m.get('period', 'week')]}: no data for that period")
+        for _, _, line in kpi_rows(m.get("kpis"), "quality", m.get("period", "week")):
+            out.append(f"  {line}")
+    cost = m.get("cost")
+    if cost:
+        out.append("")
+        out.append(f"COST ({PERIOD_WORDS[m.get('period', 'week')]})")
+        for fact in cost_lines(cost, m.get("period", "week")):
+            out.append(f"  {fact}")
+        for _, _, line in kpi_rows(m.get("kpis"), "cost", m.get("period", "week")):
+            out.append(f"  {line}")
+    out.append("")
+    out.append("STATIONS")
+    if not m["stations"]:
+        out.append("  (no station)")
+    for x in m["stations"]:
+        word = f"{TERMINAL_SHAPES[x['level']]} {x['level']}"
+        pad = " " * max(1, 13 - len(word))
+        out.append(f"  {paint(word, x['level'], color)}{pad}{x['station']:<18} {x['sessions']} session"
+                   f"{'s' if x['sessions'] != 1 else ''}  {', '.join(x['reasons'])}".rstrip())
+    out.append("")
+    out.append("Levels: · off  ○ standing by  ● working  ◆ caution  ▲ serious  ■ critical")
+    return "\n".join(out) + "\n"
+
+
+# --- the HTML views ---
+
+CSS = """
+:root { --bg:#f7f7f5; --panel:#ffffff; --ink:#1d1d1b; --muted:#6b6b66; --line:#dcdcd6; --running:#1f8a3b;
+  --caution:#a77a00; --serious:#c2570c; --critical:#c0261d; --tint-caution:#fbf3dc; --tint-serious:#fcebdd;
+  --tint-critical:#fbe4e2; --tint-standing:#eef0f2; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --bg:#141413; --panel:#1e1e1c; --ink:#ececea;
+  --muted:#a3a39d; --line:#34342f; --running:#3fbf62; --caution:#e2b93b; --serious:#f08a3c; --critical:#f0645a;
+  --tint-caution:#3a3216; --tint-serious:#3d2614; --tint-critical:#3f1c19; --tint-standing:#25272a; } }
+:root[data-theme="dark"] { --bg:#141413; --panel:#1e1e1c; --ink:#ececea; --muted:#a3a39d; --line:#34342f;
+  --running:#3fbf62; --caution:#e2b93b; --serious:#f08a3c; --critical:#f0645a; --tint-caution:#3a3216;
+  --tint-serious:#3d2614; --tint-critical:#3f1c19; --tint-standing:#25272a; }
+* { box-sizing: border-box; }
+body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.45 system-ui, -apple-system, sans-serif; }
+main { max-width: 1100px; margin: 0 auto; padding: 16px; }
+h1 { font-size: 18px; margin: 0 0 12px; } h2 { font-size: 15px; margin: 20px 0 8px; color: var(--muted); }
+.band, .verdict, .panel { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:12px 14px; }
+.band { display:flex; flex-wrap:wrap; gap:6px 18px; align-items:center; }
+.run-running .dot { color: var(--running); } .muted { color: var(--muted); }
+.alert { margin-top:8px; padding:10px 12px; border-left:6px solid var(--muted); border-radius:6px; font-size:16px;
+  background: var(--tint-standing); }
+.alert.lvl-caution { border-color: var(--caution); background: var(--tint-caution); }
+.alert.lvl-serious { border-color: var(--serious); background: var(--tint-serious); }
+.alert.lvl-critical { border-color: var(--critical); background: var(--tint-critical); }
+.verdict { margin-top: 12px; font-size: 17px; }
+.shape { display:inline-block; width:1.2em; text-align:center; }
+.lvl-caution > .shape, .shape.lvl-caution { color: var(--caution); }
+.lvl-serious > .shape, .shape.lvl-serious { color: var(--serious); }
+.lvl-critical > .shape, .shape.lvl-critical { color: var(--critical); }
+.word { font-weight: 600; }
+.dimmed { opacity: .55; }
+table { width:100%; border-collapse: collapse; } th, td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); }
+.bays { display:flex; flex-wrap:wrap; gap:10px; position:relative; }
+.bay { min-width: 140px; min-height: 64px; padding:10px; border:1px solid var(--line); border-radius:8px; background:var(--panel); }
+.lvl-working > .shape { animation: pulse 1.6s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: .35; } }
+.handoff { position:absolute; width:10px; height:10px; border-radius:50%; background: var(--ink);
+  transition: transform 1s ease-in-out, opacity .4s; pointer-events:none; }
+.legend { margin-top: 16px; font-size: 13px; }
+a { color: inherit; }
+.card { margin-top: 12px; } .card h3 { margin: 0 0 6px; } .fact { margin: 2px 0; }
+.periods button { min-height: 40px; margin: 0 6px 8px 0; padding: 6px 10px; border: 1px solid var(--line);
+  border-radius: 6px; background: var(--panel); color: var(--ink); font: inherit; }
+.periods button[aria-pressed="true"] { border-color: var(--ink); font-weight: 600; }
+.change-better { color: var(--running); } .change-same { color: var(--caution); } .change-worse { color: var(--critical); }
+.spark svg { width: 120px; height: 32px; } .spark { margin: 6px 0 0; } a.back, a.go { display: inline-block; min-height: 40px; padding: 8px 0; font-weight: 600; }
+.line { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; }
+.stage { border: 1px solid var(--line); border-radius: 6px; padding: 6px; min-height: 64px; background: var(--panel); }
+.mark { display: block; padding: 4px 0; min-height: 28px; text-decoration: none; }
+a.bay { text-decoration: none; display: block; }
+@media (max-width: 600px) { .line { grid-template-columns: 1fr; } }
+.need { margin-top: 10px; border-left: 6px solid var(--muted); }
+.need.lvl-caution { border-left-color: var(--caution); } .need.lvl-serious { border-left-color: var(--serious); }
+.need.lvl-critical { border-left-color: var(--critical); }
+.need .question { font-size: 16px; margin: 6px 0; } .options { margin: 4px 0; padding-left: 20px; }
+.options .rec { font-weight: 600; } .new { font-size: 12px; font-weight: 700; padding: 1px 6px; border: 1px solid var(--ink);
+  border-radius: 4px; }
+@media (prefers-reduced-motion: reduce) { .lvl-working > .shape { animation: none; } .handoff { display:none; } }
+@media (max-width: 600px) { .bay { min-width: 100%; } th:nth-child(4), td:nth-child(4) { display:none; } }
+"""
+
+LIVE_JS = """
+(function () {
+  var reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  var es = new EventSource('events' + location.search);
+  es.addEventListener('snapshot', function (e) {
+    var d = JSON.parse(e.data);
+    document.getElementById('floor').innerHTML = d.html;
+    stamp();
+    if (window.route) { window.route(); }
+  });
+  es.addEventListener('handoff', function (e) {
+    var d = JSON.parse(e.data);
+    var tick = document.getElementById('ticker');
+    if (tick) { var li = document.createElement('li'); li.textContent = d.at.slice(11, 19) + ' UTC  ' + d.type +
+      '  ' + d.from + ' \\u2192 ' + d.to; tick.insertBefore(li, tick.firstChild);
+      while (tick.children.length > 8) { tick.removeChild(tick.lastChild); } }
+    var last = document.getElementById('last-handoff');
+    if (last) { last.setAttribute('data-time', d.at); }
+    if (reduce) { return; }
+    var a = document.querySelector('.bay[data-station="' + CSS.escape(d.from) + '"]');
+    var b = document.querySelector('.bay[data-station="' + CSS.escape(d.to) + '"]');
+    var box = document.querySelector('.bays');
+    if (!a || !b || !box) { return; }
+    var r = box.getBoundingClientRect(), ra = a.getBoundingClientRect(), rb = b.getBoundingClientRect();
+    var dot = document.createElement('span'); dot.className = 'handoff';
+    dot.style.left = (ra.left - r.left + ra.width / 2) + 'px'; dot.style.top = (ra.top - r.top + ra.height / 2) + 'px';
+    box.appendChild(dot);
+    requestAnimationFrame(function () { requestAnimationFrame(function () {
+      dot.style.transform = 'translate(' + (rb.left - ra.left) + 'px,' + (rb.top - ra.top) + 'px)'; }); });
+    setTimeout(function () { dot.style.opacity = '0'; }, 1100);
+    setTimeout(function () { dot.remove(); }, 1600);
+  });
+  es.onerror = function () { var s = document.getElementById('conn'); if (s) { s.textContent = 'Reconnecting'; } };
+  es.onopen = function () { var s = document.getElementById('conn'); if (s) { s.textContent = 'Live'; } };
+})();
+"""
+
+NAV_JS = """
+document.addEventListener('input', function (ev) {
+  var row = ev.target.closest && ev.target.closest('[data-person]');
+  if (!row) { return; }
+  var card = row.closest('[data-card="cost"]'), hours = parseFloat(card.querySelector('details p').textContent) || 40;
+  var week = 0;
+  card.querySelectorAll('[data-person]').forEach(function (r) {
+    var share = Math.max(0, Math.min(100, parseFloat(r.querySelector('input').value) || 0));
+    var cost = parseFloat(r.getAttribute('data-count')) * share / 100 * hours * parseFloat(r.getAttribute('data-rate'));
+    r.querySelector('.week').textContent = '$' + cost.toFixed(2); week += cost;
+  });
+  card.querySelectorAll('[data-period]').forEach(function (d) {
+    var people = week * parseFloat(d.getAttribute('data-days')) / 7, tokens = parseFloat(d.getAttribute('data-tokens-usd'));
+    var first = d.querySelector('.fact');
+    if (first && first.textContent.indexOf('factory total') === 0) {
+      first.textContent = first.textContent.replace(/factory total \\$[0-9,.]+/, 'factory total $' + (tokens + people).toFixed(2))
+        .replace(/people \\$[0-9,.]+/, 'people $' + people.toFixed(2));
+    }
+  });
+});
+document.addEventListener('click', function (ev) {
+  var b = ev.target.closest && ev.target.closest('[data-set-period]');
+  if (!b) { return; }
+  var k = b.getAttribute('data-set-period');
+  window.floorPeriod = k;
+  document.querySelectorAll('[data-set-period]').forEach(function (x) {
+    x.setAttribute('aria-pressed', x.getAttribute('data-set-period') === k ? 'true' : 'false'); });
+  document.querySelectorAll('[data-period]').forEach(function (x) {
+    var sc = x.getAttribute('data-scope-block');
+    x.hidden = x.getAttribute('data-period') !== k || (sc !== null && sc !== (window.floorScope || 'line')); });
+});
+document.addEventListener('click', function (ev) {
+  var b = ev.target.closest && ev.target.closest('[data-set-scope]');
+  if (!b) { return; }
+  var sc = b.getAttribute('data-set-scope'); window.floorScope = sc;
+  document.querySelectorAll('[data-set-scope]').forEach(function (x) {
+    x.setAttribute('aria-pressed', x.getAttribute('data-set-scope') === sc ? 'true' : 'false'); });
+  document.querySelectorAll('[data-scope-block]').forEach(function (x) {
+    x.hidden = x.getAttribute('data-scope-block') !== sc || x.getAttribute('data-period') !== (window.floorPeriod || 'week'); });
+});
+(function () {
+  var prev = '';
+  window.route = function () {
+    var h = decodeURIComponent(location.hash.slice(1)), kind = 'overview', name = '';
+    if (h.indexOf('station=') === 0) { kind = 'station'; name = h.slice(8); }
+    else if (h.indexOf('order=') === 0) { kind = 'order'; name = h.slice(6); }
+    else if (h === 'floor') { kind = 'floor'; }
+    else if (h === 'replay') { kind = 'replay'; }
+    var shown = null;
+    document.querySelectorAll('[data-view]').forEach(function (s) {
+      var on = s.getAttribute('data-view') === kind && (!name || s.getAttribute('data-name') === name);
+      s.hidden = !on; if (on) { shown = s; }
+    });
+    if (!shown) { shown = document.querySelector('[data-view="overview"]'); if (shown) { shown.hidden = false; } }
+    var back = prev && shown && shown.querySelector('a[href="#' + CSS.escape(prev) + '"]');
+    var head = shown && shown.querySelector('h2');
+    if (back) { back.focus(); } else if (head && kind !== 'overview') { head.setAttribute('tabindex', '-1'); head.focus(); }
+    prev = h;
+  };
+  window.addEventListener('hashchange', window.route);
+  document.addEventListener('keydown', function (ev) {
+    if (ev.key !== 'Escape') { return; }
+    var b = document.querySelector('[data-view]:not([hidden]) a.back');
+    if (b) { location.hash = b.getAttribute('href'); }
+  });
+  window.route();
+})();
+"""
+
+# STORY-453: the step control of the replay. It reads the replay of the snapshot of the page, applies the steps to the
+# start, and puts each work order on its stage (the rule of replay_stage).
+REPLAY_JS = """
+(function () {
+  var box = document.getElementById('replay-line'); if (!box) { return; }
+  var data = (JSON.parse(document.getElementById('snapshot').textContent).replay) || {start: [], steps: []};
+  var ROLES = __ROLES__, LIVE = __LIVE__, at = 0, timer = null;
+  var input = document.getElementById('replay-at'), text = document.getElementById('replay-step');
+  function stage(o) {
+    if (o.state === 'merged' || o.state === 'released') { return 'merged'; }
+    return LIVE.indexOf(o.state) >= 0 ? (ROLES[o.role] || null) : null;
+  }
+  function draw() {
+    var now = {};
+    data.start.forEach(function (o) { now[o.id] = {state: o.state, role: o.role}; });
+    for (var i = 0; i < at; i++) { var s = data.steps[i]; now[s.id] = {state: s.to, role: s.role}; }
+    box.querySelectorAll('[data-stage]').forEach(function (d) { d.querySelector('.marks').textContent = ''; });
+    Object.keys(now).sort().forEach(function (id) {
+      var k = stage(now[id]); if (!k) { return; }
+      var d = box.querySelector('[data-stage="' + k + '"] .marks'); if (!d) { return; }
+      var m = document.createElement('span'); m.className = 'mark'; m.textContent = id + ' (' + now[id].state + ')';
+      d.appendChild(m);
+    });
+    var s = at > 0 ? data.steps[at - 1] : null;
+    text.textContent = s ? 'Step ' + at + ' of ' + data.steps.length + ': ' + s.at.slice(0, 16).replace('T', ' ') +
+      ' UTC · ' + s.id + ': ' + (s.from || 'new') + ' \u2192 ' + s.to : 'The floor at the start of the period.';
+    input.value = String(at);
+  }
+  function go(n) { at = Math.max(0, Math.min(data.steps.length, n)); draw(); }
+  input.addEventListener('input', function () { go(parseInt(input.value, 10) || 0); });
+  document.addEventListener('click', function (ev) {
+    var b = ev.target.closest && ev.target.closest('[data-replay]'); if (!b) { return; }
+    var k = b.getAttribute('data-replay');
+    if (k === 'prev') { go(at - 1); } else if (k === 'next') { go(at + 1); } else {
+      if (timer) { clearInterval(timer); timer = null; b.setAttribute('aria-pressed', 'false'); b.textContent = 'Play'; return; }
+      b.setAttribute('aria-pressed', 'true'); b.textContent = 'Pause';
+      timer = setInterval(function () { if (at >= data.steps.length) { clearInterval(timer); timer = null;
+        b.setAttribute('aria-pressed', 'false'); b.textContent = 'Play'; return; } go(at + 1); }, 1000);
+    }
+  });
+  draw();
+})();
+"""
+
+AGE_JS = """
+function stamp() {
+  var now = Date.now();
+  document.querySelectorAll('[data-time]').forEach(function (el) {
+    var t = Date.parse(el.getAttribute('data-time')); if (isNaN(t)) { return; }
+    var s = Math.max(0, (now - t) / 1000);
+    el.textContent = s < 60 ? Math.floor(s) + ' s' : s < 3600 ? Math.floor(s / 60) + ' min' :
+      s < 86400 ? Math.floor(s / 3600) + ' h' : Math.floor(s / 86400) + ' d';
+  });
+}
+stamp(); setInterval(stamp, 15000);
+"""
+
+
+def e(text):
+    return html.escape(str(text), quote=True)
+
+
+def level_html(level, scope, extra=""):
+    """The shape and the word of a level, with the attributes that a test and a screen reader read."""
+    return (f'<span class="lvl lvl-{e(level.replace(" ", "-"))}" data-scope="{e(scope)}" data-level="{e(level)}">'
+            f'<span class="shape" aria-hidden="true">{HTML_SHAPES[level]}</span> '
+            f'<span class="word">{e(level)}</span>{extra}</span>')
+
+
+def render_floor(m):
+    """The part of the page that a new snapshot replaces: the band, the alerts, the verdict, the line, the stations
+    and the bays."""
+    run_cls = f"run-{m['run'].replace(' ', '-')}"
+    dot = {"running": "●", "paused": "○", "not running": "◌"}[m["run"]]
+    snapshot = (f'<span>Snapshot of {e(show_time(m["taken_at"]))} · <span data-time="{e(m["taken_at"])}">'
+                f'{e(age_words(m["age"] or 0))}</span> old</span>')
+    if m["mode"] == "live":
+        live = (f'<span><span id="conn">Live</span> · last hand-off '
+                + (f'<span id="last-handoff" data-time="{e(m["last_handoff_at"])}">{e(age_words(m["handoff_age"] or 0))}</span> ago'
+                   if m["last_handoff_at"] else '<span id="last-handoff">none yet</span>') + '</span>' + snapshot)
+    else:
+        live = snapshot
+    parts = [f'<section class="band {run_cls}" aria-label="Factory">'
+             f'<span class="run" data-run="{e(m["run"])}"><span class="dot" aria-hidden="true">{dot}</span> '
+             f'<strong>{e(m["run_word"])}</strong></span>{live}</section>']
+    if m.get("selected"):
+        parts.append(f'<p class="period">Period: <strong>{e(selected_words(m["selected"]))}</strong> · each value '
+                     'covers it, and the period before has the same length.</p>')
+    if m["mode"] == "live":
+        parts.append(period_form(m))
+    for alert in m["alerts"]:
+        parts.append(f'<div class="alert lvl-{e(alert["level"].replace(" ", "-"))}" role="status">'
+                     f'<span class="shape" aria-hidden="true">{HTML_SHAPES[alert["level"]]}</span> {e(alert["text"])}</div>')
+    f = m["floor"]
+    parts.append(f'<div class="figures{" dimmed" if m["dim"] else ""}"><section data-view="overview">'
+                 f'<div class="verdict">{level_html(f["level"], "floor")} '
+                 f'<span class="sentence">{e(f["sentence"])}</span></div>')
+    for line in m["lines"]:
+        parts.append(f'<p>Line {e(line["label"])}: {level_html(line["level"], "line:" + str(line["label"]))} '
+                     f'<span class="muted">({e(line["state"])})</span></p>')
+    parts.append(f'<h2>Needs you ({len(m["needs"])})</h2>' if m["needs"] else
+                 '<h2>Needs you</h2><p class="muted">Nothing waits for a person.</p>')
+    for c in m["needs"]:
+        new = '<span class="new">NEW</span> ' if c["new"] else ""
+        facts = " · ".join(e(f) for f in need_facts(c)[1:] if f != "NEW")
+        options = "".join(
+            f'<li class="{"rec" if o.get("recommended") else ""}">'
+            + ('<strong>Recommended:</strong> ' if o.get("recommended") else "") + e(o.get("words"))
+            + (f' <span class="muted">— {e(c["reason"])}</span>' if o.get("recommended") and c["reason"] else "")
+            + '</li>' for o in c["options"])
+        parts.append(f'<article class="need panel lvl-{e(c["level"].replace(" ", "-"))}" data-need="{e(c["id"])}" '
+                     f'data-new="{"yes" if c["new"] else "no"}">'
+                     f'<div>{level_html(c["level"], "need:" + str(c["id"]))} {new}<strong>{e(c["id"])}</strong> '
+                     f'<span class="muted">{facts}</span></div>'
+                     + (f'<p class="question">{e(c["question"])}</p>' if c["question"] else "")
+                     + (f'<ul class="options">{options}</ul>' if options else "")
+                     + f'<p class="muted">{e(need_action(c))}</p>' + answer_html(m, c) + '</article>')
+    first = first_period(m)
+    for card in (m.get("value") or {}).get("cards") or []:
+        parts.append(render_value(card, m.get("kpis"), first))
+    if m.get("quality"):
+        parts.append(render_quality(m["quality"], m.get("kpis"), first))
+    if m.get("cost"):
+        parts.append(render_cost(m["cost"], m.get("kpis"), first))
+    parts.append('<p><a class="go" href="#replay">Replay the period</a></p>')
+    parts.append('<p><a class="go" href="#floor">Open the floor</a></p>')
+    parts.append('<h2>Stations</h2><div class="panel"><table><thead><tr><th>Level</th><th>Station</th>'
+                 '<th>Sessions</th><th>Why</th></tr></thead><tbody>')
+    if not m["stations"]:
+        parts.append('<tr><td colspan="4" class="muted">No station.</td></tr>')
+    for x in m["stations"]:
+        parts.append(f'<tr><td>{level_html(x["level"], "station:" + str(x["station"]))}</td>'
+                     f'<td><a href="#station={e(x["station"])}">{e(x["station"])}</a></td>'
+                     f'<td>{e(x["sessions"])}</td><td>{e(", ".join(x["reasons"]))}</td></tr>')
+    parts.append('</tbody></table></div></section>')
+    parts.append(render_details(m))
+    parts.append('</div>')
+    return "".join(parts)
+
+
+def request_state_html(req, done):
+    """The state of the open request REQ, else the reply of the last done request DONE, else nothing."""
+    if req is not None:
+        return (f'<p class="request" data-request-state="{e(req["state"])}">Sent: {e(req["line"])} · '
+                f'{e(REQUEST_STATES[req["state"]])}</p>')
+    if done is not None:
+        return (f'<p class="request" data-request-state="done">Sent: {e(done["line"])} · done · hitl: '
+                f'{e(done.get("reply") or "")}</p>')
+    return ""
+
+
+def action_html(m, kind, target, line, label):
+    """1 action of the station view (STORY-464): the line to paste on the artifact; on the live page the state of its
+    request, else a button when hitl runs, else a line that the page sends nothing."""
+    if m["mode"] == "artifact":
+        return (f'<details class="answer"><summary>{e(label)} in the hitl session</summary><p>This page is not live, so '
+                f'it sends nothing. Paste this line into the hitl session:</p><pre>{e(line)}</pre></details>')
+    if m["mode"] != "live":
+        return ""
+    req = open_request(m.get("requests") or [], target, kind)
+    if req is not None:
+        return request_state_html(req, None)
+    shown = request_state_html(None, last_done(m.get("requests") or [], target, kind))
+    if not m.get("hitl_live"):
+        return shown + '<p class="muted">hitl does not run, so this page sends nothing.</p>'
+    field = "chore" if kind == "chore_done" else "session"
+    action = "chore" if kind == "chore_done" else "restart"
+    return (shown + f'<form class="action" method="post" action="{action}"><input type="hidden" name="{field}" '
+            f'value="{e(target)}"><input type="hidden" name="select" value="{e(m.get("select_spec") or "")}">'
+            f'<button type="submit">{e(label)}</button></form>')
+
+
+def chore_rows_html(m, chores):
+    rows = "".join(f'<li data-chore="{e(x["id"])}">{e(x["id"])} · {e(x["words"] or "")} · the {e(x["station"] or "no")} '
+                   f'station waits' + (f' · work order {e(x["item"])}' if x["item"] else "")
+                   + action_html(m, "chore_done", x["id"], chore_line(x["id"], x["station"]), "Mark done")
+                   + '</li>' for x in chores)
+    return f'<ul>{rows}</ul>' if rows else '<p class="muted">None.</p>'
+
+
+def answer_html(m, c):
+    """The answer part of a need card (STORY-462): on the live page the state of the request of the card, else a form
+    (an option or typed words, and a condition) when hitl runs, else a line that the page sends nothing; on the
+    published artifact the answer line to paste into the hitl session."""
+    if m["mode"] == "artifact":
+        rec = next((o for o in c["options"] if o.get("recommended")), (c["options"] or [None])[0])
+        line = (answer_line(c["id"], rec["number"], rec.get("words")) if rec else
+                answer_line(c["id"], typed="<your answer>"))
+        return ('<details class="answer"><summary>Answer in the hitl session</summary><p>This page is not live, so it '
+                'sends nothing. Paste this line into the hitl session (<code>claude attach</code>), with the option or '
+                f'the words of your answer:</p><pre>{e(line)}</pre></details>')
+    if m["mode"] != "live":
+        return ""
+    req = open_request(m.get("requests") or [], c["id"])
+    done = last_done(m.get("requests") or [], c["id"])
+    if req is not None:
+        return (f'<p class="request" data-request-state="{e(req["state"])}">Your answer: {e(req["line"])} · '
+                f'{e(REQUEST_STATES[req["state"]])}</p>')
+    shown = (f'<p class="request" data-request-state="done">Your answer: {e(done["line"])} · done · hitl: '
+             f'{e(done.get("reply") or "")}</p>') if done else ""
+    if not m.get("hitl_live"):
+        return shown + '<p class="muted">hitl does not run, so this page sends nothing. Answer in Slack or in the hitl session.</p>'
+    radios = "".join(f'<label><input type="radio" name="option" value="{e(o["number"])}"> {e(o.get("words"))}'
+                     + (' (recommended)' if o.get("recommended") else "") + '</label> ' for o in c["options"])
+    select = (m.get("select_spec") or "")
+    return (shown + f'<form class="answer" method="post" action="answer"><input type="hidden" name="question" '
+            f'value="{e(c["id"])}"><input type="hidden" name="select" value="{e(select)}"><fieldset>'
+            f'<legend>Your answer to {e(c["id"])}</legend>{radios}'
+            f'<label>{"Or type" if c["options"] else "Type"} an answer <input type="text" name="typed" maxlength="500"></label> '
+            '<label>Condition (optional) <input type="text" name="condition" maxlength="500"></label> '
+            '<button type="submit">Send to hitl</button></fieldset></form>')
+
+
+def period_form(m):
+    """The form of the live page that selects a period (STORY-453, Done when 1): a day, a week, a release or 2 dates.
+    It reloads the page with the query; the server takes the snapshot of that period."""
+    sel = m.get("selected") or {}
+    kinds = "".join(f'<option value="{k}"{" selected" if sel.get("kind") == k else ""}>{w}</option>'
+                    for k, w in (("day", "A day"), ("week", "The 7 days to a day"), ("release", "A release"),
+                                 ("dates", "2 dates")))
+    releases = '<option value="last">The last release</option>' + "".join(
+        f'<option value="{e(r.get("pr"))}"{" selected" if sel.get("release") == r.get("pr") else ""}>'
+        f'#{e(r.get("pr"))} ({e(show_time(r.get("at")))})</option>' for r in m.get("releases") or [])
+    return ('<form class="select panel" method="get" aria-label="Select a period">'
+            f'<label>Period <select name="kind">{kinds}</select></label> '
+            '<label>From <input type="date" name="from"></label> <label>To <input type="date" name="to"></label> '
+            f'<label>Release <select name="release">{releases}</select></label> '
+            '<button type="submit">Show</button> <a href="?">Clear</a></form>')
+
+
+def render_value(card, kpis=None, first="week"):
+    """A value card (STORY-521): 1 block for each period and scope (this week and this line first), and the drill-down
+    in a disclosure that opens with a key and with a pointer."""
+    parts = [f'<section class="card panel" data-card="value-{e(card["stream"])}"><h3>{e(card["stream"].capitalize())}</h3>'
+             '<div class="periods" role="group" aria-label="Scope">'
+             + "".join(f'<button type="button" data-set-scope="{k}" aria-pressed="{"true" if k == "line" else "false"}">'
+                       f'{e(SCOPE_WORDS[k].capitalize())}</button>' for k in SCOPE_WORDS) + '</div>']
+    for period in card_periods(card.get("periods")):
+        for scope in SCOPE_WORDS:
+            level = supply_level(card, period)
+            p = next((x for x in card.get("periods") or [] if x.get("period") == period), {})
+            hidden = '' if (period, scope) == (first, "line") else ' hidden'
+            parts.append(f'<div data-period="{period}" data-scope-block="{scope}" data-supply="{e(p.get("supply_word"))}"'
+                         f'{hidden}><p>{level_html(level, f"supply:{card["stream"]}:{period}:{scope}")}</p>'
+                         + "".join(f'<p class="fact">{e(x)}</p>' for x in value_lines(card, period, scope))
+                         + kpi_html(period_rows(kpis, card["stream"], period)) + '</div>')
+    parts.append(kpi_html(kpi_rows(kpis, card["stream"], None)))
+    closest = ", ".join(card.get("closest") or []) or "none"
+    done = ", ".join(card.get("done_not_closed") or []) or "none"
+    parts.append(f'<details class="drill"><summary>Why: supply, next step and stall</summary>'
+                 f'<p>The 3 features closest to shipping: {e(closest)}.</p><p>Done but not closed: {e(done)}.</p>'
+                 f'<p>Last change landed: {e(show_time(card.get("last_landed_at")))}.</p></details></section>')
+    return "".join(parts)
+
+
+def render_cost(cost, kpis=None, first="week"):
+    """The cost card (STORY-454): 1 block for each period (this week first), and the people of the factory with a share
+    that the operator can set. A change of a share updates the people part and the total at once; it is a setting of
+    the page, not written anywhere (DECISION-13)."""
+    parts = ['<section class="card panel" data-card="cost"><h3>Cost</h3>']
+    for period in card_periods(cost.get("periods")):
+        p = next((x for x in cost.get("periods") or [] if x.get("period") == period), {})
+        days = (kpis or {}).get("selected_days") if period == "selected" else {"day": 1, "week": 7, "month": 30}[period]
+        parts.append(f'<div data-period="{period}" data-tokens-usd="{e(p.get("tokens_usd", 0))}" '
+                     f'data-days="{e(days)}"'
+                     + ('' if period == first else ' hidden') + '>'
+                     + "".join(f'<p class="fact">{e(f)}</p>' for f in cost_lines(cost, period))
+                     + kpi_html(period_rows(kpis, "cost", period)) + '</div>')
+    if cost.get("people"):
+        parts.append('<details><summary>The people of the factory (FTE share)</summary><table><thead><tr><th>Role</th>'
+                     '<th>Count</th><th>Share %</th><th>Per week</th></tr></thead><tbody>')
+        for i, x in enumerate(cost["people"]):
+            parts.append(f'<tr data-person="{i}" data-rate="{e(x["hourly_rate"])}" data-count="{e(x["count"])}">'
+                         f'<td>{e(x["role"])}</td><td>{e(x["count"])}</td><td><input type="number" min="0" max="100" '
+                         f'step="5" value="{e(x["share"])}" aria-label="FTE share of {e(x["role"])} in %"></td>'
+                         f'<td class="week">{e(usd(x["week_usd"]))}</td></tr>')
+        parts.append(f'</tbody></table><p class="muted">{e(cost.get("weekly_hours"))} hours a week. The factory sessions '
+                     'are not people. A change here is a setting of this page and is not saved.</p></details>')
+    parts.append('</section>')
+    return "".join(parts)
+
+
+def sparkline(series):
+    """An SVG line of the open problems of the last 7 days, with a label that says what it measures (design record,
+    section 3: an unlabelled line is not allowed)."""
+    values = [x.get("open") or 0 for x in series]
+    if not values:
+        return ""
+    top = max(values) or 1
+    points = " ".join(f"{i * 20},{30 - v * 26 / top:.1f}" for i, v in enumerate(values))
+    label = "Open problems, last 7 days: " + ", ".join(str(v) for v in values)
+    return (f'<figure class="spark"><svg viewBox="0 0 120 32" role="img" aria-label="{e(label)}">'
+            f'<polyline fill="none" stroke="currentColor" stroke-width="2" points="{points}"/></svg>'
+            f'<figcaption class="muted">{e(label)}</figcaption></figure>')
+
+
+def render_quality(q, kpis=None, first="week"):
+    """The quality card (STORY-455): 1 block for each period, the period control shows 1 (this week first)."""
+    parts = ['<section class="card panel" data-card="quality"><h3>Quality</h3><div class="periods" role="group" '
+             'aria-label="Period">'
+             + "".join(f'<button type="button" data-set-period="{k}" aria-pressed="{"true" if k == first else "false"}">'
+                       f'{e(PERIOD_WORDS[k].capitalize())}</button>' for k in card_periods(q.get("periods"))) + '</div>']
+    for period in card_periods(q.get("periods")):
+        lines = quality_lines(q, period)
+        if not lines:
+            continue
+        level, word, facts, delta = lines
+        if delta:
+            arrow, text, word2 = delta
+            versus = (f'<p class="change change-{word2}">{arrow} {e(text)} ({e(word2)}) against '
+                      f'{e(BEFORE_WORDS[period])}</p>')
+        else:
+            versus = f'<p class="muted">No data for {e(BEFORE_WORDS[period])}.</p>'
+        parts.append(f'<div data-period="{period}" data-level="{e(level)}" data-word="{e(word)}"'
+                     + ('' if period == first else ' hidden') + '>'
+                     f'<p>{level_html(level, "quality:" + period)} <strong>{e(word)}</strong></p>'
+                     + "".join(f'<p class="fact">{e(f)}</p>' for f in facts) + versus
+                     + kpi_html(period_rows(kpis, "quality", period)) + '</div>')
+    parts.append(sparkline(q.get("open_problems") or []) + kpi_html(kpi_rows(kpis, "quality", None)) + '</section>')
+    return "".join(parts)
+
+
+def order_link(o):
+    return (f'<a href="#order={e(o["id"])}" class="mark lvl-{e(o["level"].replace(" ", "-"))}">'
+            f'<span class="shape" aria-hidden="true">{HTML_SHAPES[o["level"]]}</span> {e(o["id"])}</a>')
+
+
+def station_actions_html(m, station):
+    """The actions of a station (STORY-464): the questions of the station with their answer, its open chores with
+    "Mark done", and its stopped sessions with "Ask for a restart"."""
+    needs = [c for c in m["needs"] if c["station"] == station]
+    cards = "".join(f'<div class="need panel" data-station-need="{e(c["id"])}"><strong>{e(c["id"])}</strong> '
+                    + (e(c["question"]) if c["question"] else "")
+                    + (('<ul class="options">' + "".join(f'<li>{e(o.get("words"))}</li>' for o in c["options"]) + '</ul>')
+                       if c["options"] else "") + answer_html(m, c) + '</div>' for c in needs)
+    stopped = [x for x in m.get("session_rows") or [] if x["role"] == station and x["state"] != "live"]
+    sessions = "".join(f'<li data-session="{e(x["name"])}">{e(x["name"])} · {e(x["state"] or "no state")}'
+                       + action_html(m, "restart", x["name"], restart_line(x["name"], x["role"]), "Ask for a restart")
+                       + '</li>' for x in stopped)
+    return ('<h3>Questions of this station</h3>' + (cards or '<p class="muted">None.</p>')
+            + '<h3>Open chores of this station</h3>'
+            + chore_rows_html(m, [x for x in m.get("chores") or [] if x["station"] == station])
+            + '<h3>Stopped sessions</h3>' + (f'<ul>{sessions}</ul>' if sessions else '<p class="muted">None.</p>'))
+
+
+def render_replay(m):
+    """The replay of the period (STORY-453, Done when 3): a level of the router with a step control (back, play, next,
+    and a slider), the line at the step, and the list of all steps (a disclosure, also with no script)."""
+    r = m.get("replay") or {}
+    frames = replay_frames(r)
+    steps = "".join(f'<li>{e(step_words(step))}</li>' for step, _ in frames[1:])
+    stages = "".join(f'<div class="stage" data-stage="{e(k)}"><div class="muted">{e(k)}</div><div class="marks"></div></div>'
+                     for k in LINE_STAGES)
+    return (f'<section data-view="replay" hidden><p><a class="back" href="#overview">Back to the overview</a></p>'
+            f'<h2>Replay {e(show_time(r.get("from")))} to {e(show_time(r.get("to")))}</h2>'
+            f'<div class="periods" role="group" aria-label="Replay">'
+            '<button type="button" data-replay="prev">Back 1 step</button>'
+            '<button type="button" data-replay="play" aria-pressed="false">Play</button>'
+            '<button type="button" data-replay="next">Next step</button></div>'
+            f'<label>Step <input type="range" id="replay-at" min="0" max="{len(frames) - 1}" value="0"></label>'
+            f'<p id="replay-step" aria-live="polite">The floor at the start of the period.</p>'
+            f'<div class="line" id="replay-line">{stages}</div>'
+            + ('<p class="muted">Only the first steps are here.</p>' if r.get("cut") else "")
+            + f'<details><summary>All {len(frames) - 1} steps</summary><ol id="replay-steps">{steps}</ol></details>'
+            '</section>')
+
+
+def render_details(m):
+    """The 3 levels under the overview (STORY-451): the floor, each station and each work order. Each is a section with
+    a Back link; the router of the page shows 1 section at a time."""
+    f = m["floor"]
+    parts = [render_replay(m), f'<section data-view="floor" hidden><p><a class="back" href="#overview">Back to the overview</a></p>'
+             f'<h2>The floor</h2><div class="verdict">{level_html(f["level"], "floor")} {e(f["sentence"])}</div>']
+    if m["needs"]:
+        c = m["needs"][0]
+        parts.append(f'<div class="need panel lvl-{e(c["level"].replace(" ", "-"))}">{level_html(c["level"], "top-need:" + str(c["id"]))} '
+                     f'<strong>{e(c["id"])}</strong> {e(c["question"] or "")} <a href="#overview">Answer on the overview</a></div>')
+    parts.append('<h3>The line</h3><div class="line">')
+    for stage in LINE_STAGES:
+        marks = " ".join(order_link(o) for o in m["orders"] if o["stage"] == stage) or '<span class="muted">-</span>'
+        parts.append(f'<div class="stage"><div class="muted">{e(stage)}</div>{marks}</div>')
+    held = [o for o in m["orders"] if o["held"] and o["open"]]
+    parts.append('</div><h3>Held</h3>' + ('<p class="muted">No work order is held.</p>' if not held else ""))
+    for o in held:
+        parts.append(f'<p>{order_link(o)} · {e(o["state"])} · at the {e(o["station"] or "no station")} · '
+                     f'{e(o["reason"])} · {e(order_action(o))}</p>')
+    parts.append('<h3>Open chores</h3>' + chore_rows_html(m, m.get("chores") or []))
+    parts.append('<h3>Bays</h3><div class="bays">')
+    for b in m["bays"]:
+        parts.append(f'<a class="bay lvl-{e(b["level"].replace(" ", "-"))}" data-station="{e(b["station"])}" '
+                     f'href="#station={e(b["station"])}"><span class="shape" aria-hidden="true">{HTML_SHAPES[b["level"]]}</span> '
+                     f'<strong>{e(b["name"])}</strong><div class="muted">{e(b["station"])} · {e(b["state"])}'
+                     + (f' · {e(b["order"])}' if b["order"] else " · free") + '</div></a>')
+    parts.append('</div></section>')
+    for x in m["stations"]:
+        mine, others = station_orders(m, x["station"])
+        rows = "".join(f'<li>{order_link(o)} · {e(order_facts(o).split(" · ", 1)[1])}'
+                       + (f' · {e(o["reason"])}' if o["reason"] else "")
+                       + (f' · {e(order_action(o))}' if o["held"] else "") + '</li>' for o in mine)
+        waiting = "".join(f'<li>{order_link(o)} · {e(order_facts(o, held_by=True).split(" · ", 1)[1])}</li>'
+                          for o in others)
+        parts.append(f'<section data-view="station" data-name="{e(x["station"])}" hidden>'
+                     f'<p><a class="back" href="#floor">Back to the floor</a></p>'
+                     f'<h2>Station {e(x["station"])}</h2><div class="verdict">{level_html(x["level"], "station:" + str(x["station"]))} '
+                     f'{e(", ".join(x["reasons"]) or "no reason")} · {e(x["sessions"])} session{"s" if x["sessions"] != 1 else ""}</div>'
+                     f'<details class="about"><summary>About the {e(x["station"])} station</summary>'
+                     f'<p>{e(station_about(x["station"]))}</p></details>'
+                     f'<h3>Active work orders</h3>' + (f'<ul>{rows}</ul>' if rows else '<p class="muted">None.</p>')
+                     + '<h3>Waiting on this station</h3>'
+                     + (f'<ul>{waiting}</ul>' if waiting else '<p class="muted">None.</p>')
+                     + station_actions_html(m, x["station"]) + '</section>')
+    for o in m["orders"]:
+        back = f'#station={e(o["station"])}' if o["station"] else "#floor"
+        parts.append(f'<section data-view="order" data-name="{e(o["id"])}" hidden>'
+                     f'<p><a class="back" href="{back}">Back to the {"station" if o["station"] else "floor"}</a></p>'
+                     f'<h2>Work order {e(o["id"])}</h2><div class="verdict">{level_html(o["level"], "order:" + str(o["id"]))} '
+                     f'{e(o["reason"])}</div><p>State {e(o["state"])} · stage {e(o["stage"] or "not on the line")} · '
+                     f'station {e(o["station"] or "none")} · session {e(o["session"] or "none")}'
+                     + (f' · PR {e(o["pr"])}' if o["pr"] else "") + f' · updated {e(show_time(o["updated_at"]))}</p>'
+                     + (f'<p>{e(order_action(o))}</p>' if o["held"] else "") + '</section>')
+    return "".join(parts)
+
+
+def render_html(m, snap):
+    """The HTML page of MODE artifact or live. The artifact holds the snapshot as given, and no other data."""
+    live = m["mode"] == "live"
+    title = "Factory Floor"
+    ticker = '<h2>Hand-offs</h2><ul id="ticker" class="panel muted"></ul>' if live else ""
+    data = json.dumps(snap, sort_keys=True).replace("</", "<\\/")
+    legend = " ".join(f'<span class="lvl-{k.replace(" ", "-")}"><span class="shape" aria-hidden="true">{v}</span> {k}</span>'
+                      for k, v in HTML_SHAPES.items())
+    replay_js = (REPLAY_JS.replace("__ROLES__", json.dumps(ROLE_STAGES, sort_keys=True))
+                 .replace("__LIVE__", json.dumps(sorted(k for k, v in sofa_state.STATE_STAGES.items()
+                                                        if v in ("open", "on hold")))))
+    script = (f"window.floorPeriod = {json.dumps(first_period(m))};" + AGE_JS + NAV_JS + replay_js
+              + (LIVE_JS if live else ""))
+    return (f'<!doctype html><html lang="en"><head><meta charset="utf-8">'
+            f'<meta name="viewport" content="width=device-width, initial-scale=1"><title>{title}</title>'
+            f'<style>{CSS}</style></head><body><main data-mode="{e(m["mode"])}">'
+            f'<h1>{title}</h1><div id="floor">{render_floor(m)}</div>{ticker}'
+            f'<p class="legend muted">Levels: {legend}</p></main>'
+            f'<script type="application/json" id="snapshot">{data}</script>'
+            f'<script>{script}</script></body></html>\n')
+
+
+# --- the local live page ---
+
+def store_path(a):
+    if a.db:
+        return a.db
+    if os.environ.get("SOFA_STATE_DB"):
+        return os.environ["SOFA_STATE_DB"]
+    return os.path.join(sofa_state.main_folder(), ".sofa", "state.db")
+
+
+class Live:
+    """The state of the live page: the last snapshot, and the hand-offs of the message log (only the type, the sender
+    station and the receiver station of a row; never its subject)."""
+
+    def __init__(self, a):
+        self.a, self.lock = a, threading.Lock()
+        self.snap, self.error, self.version = None, None, 0
+        self.db = store_path(a)
+        self.periods = {}  # STORY-453: select -> (snapshot, version, monotonic time of the take)
+
+    def snapshot_for(self, select):
+        """The snapshot of the period SELECT (STORY-453): the shared snapshot for no period, else a snapshot of that
+        period, taken again when it is older than --interval. A FloorError of sofa-state goes to the caller."""
+        if not select:
+            with self.lock:
+                return self.snap, self.version
+        with self.lock:
+            old = self.periods.get(select)
+        if old and time.monotonic() - old[2] < getattr(self.a, "interval", 10.0):
+            return old[0], old[1]
+        snap = take_snapshot(self.a, select)
+        version = 1 if not old else old[1] + (snap != old[0])
+        with self.lock:
+            self.periods[select] = (snap, version, time.monotonic())
+        return snap, version
+
+    def refresh(self):
+        try:
+            snap = take_snapshot(self.a)
+            with self.lock:
+                if self.snap is None or snap != self.snap:
+                    self.snap, self.version = snap, self.version + 1
+                self.error = None
+        except (FloorError, subprocess.TimeoutExpired, ValueError) as err:
+            with self.lock:
+                self.error = str(err) if isinstance(err, FloorError) else type(err).__name__
+
+    def loop(self, interval):
+        while True:
+            time.sleep(interval)
+            self.refresh()
+
+    def model(self, snap, select=None):
+        m = view_model(snap, datetime.now(timezone.utc), "live")
+        m["requests"] = read_inbox(inbox_dir(self.db))
+        m["select_spec"] = select or ""
+        return m
+
+    def action(self, kind, form):
+        """The POST of a chore done or of a restart (STORY-464): 1 request file in the inbox of hitl, or a refusal. It
+        writes no row to the state store, and it starts and stops no session (CONSTRAINT-04)."""
+        snap, _ = self.snapshot_for(None)
+        return send_request(snap, inbox_dir(self.db), kind, form, datetime.now(timezone.utc))
+
+    def answer(self, form):
+        """The POST of an answer (STORY-462): 1 request file in the inbox of hitl, or a refusal (code, words). It writes
+        no row to the state store and makes no call to Slack (Done when 4)."""
+        snap, _ = self.snapshot_for(None)
+        return send_request(snap, inbox_dir(self.db), "answer", form, datetime.now(timezone.utc))
+
+    def page(self, select=None):
+        try:
+            snap, _ = self.snapshot_for(select)
+        except FloorError as err:
+            return ('<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Factory Floor</title>'
+                    f'<style>{CSS}</style></head><body><main><h1>Factory Floor</h1><div class="alert lvl-caution" '
+                    f'role="status">{e(str(err))}</div><p><a href="?">Show the floor with no period</a></p></main>'
+                    '</body></html>\n')
+        if snap is None:
+            return ('<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Factory Floor</title>'
+                    f'<style>{CSS}</style></head><body><main><h1>Factory Floor</h1><div id="floor">'
+                    '<div class="alert">Loading the snapshot</div></div></main>'
+                    f'<script>{AGE_JS}{LIVE_JS}</script></body></html>\n')
+        return render_html(self.model(snap, select), snap)
+
+    def handoffs(self, after):
+        """The rows of `messages` after the row id AFTER, as (id, event dict), with the station of each name."""
+        try:
+            con = sqlite3.connect(f"file:{self.db}?mode=ro", uri=True, timeout=2)
+        except sqlite3.Error:
+            return []
+        try:
+            roles = dict(con.execute("SELECT name, role FROM sessions").fetchall())
+            rows = con.execute("SELECT id, type, from_name, to_name, at FROM messages WHERE id > ? ORDER BY id",
+                               (after,)).fetchall()
+            return [(i, {"type": t or "", "from": roles.get(f) or "", "to": roles.get(to) or "", "at": at or ""})
+                    for i, t, f, to, at in rows]
+        except sqlite3.Error:
+            return []
+        finally:
+            con.close()
+
+    def last_id(self):
+        rows = self.handoffs(0)
+        return rows[-1][0] if rows else 0
+
+
+def make_handler(live):
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            return
+
+        def do_GET(self):
+            url = urlsplit(self.path)
+            select = select_spec(parse_qs(url.query))
+            if url.path in ("/", "/index.html"):
+                body = live.page(select).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            elif url.path == "/events":
+                self.events(select)
+            else:
+                self.send_error(404)
+
+        def do_POST(self):
+            url = urlsplit(self.path)
+            if url.path not in ("/answer", "/chore", "/restart"):
+                self.send_error(404)
+                return
+            size = int(self.headers.get("Content-Length") or 0)
+            if size > 8192:
+                self.send_error(413)
+                return
+            form = parse_qs(self.rfile.read(size).decode("utf-8", "replace"))
+            code, words = (live.answer(form) if url.path == "/answer" else
+                           live.action("chore_done" if url.path == "/chore" else "restart", form))
+            back = "./" + (f"?select={((form.get('select') or [''])[0])}" if (form.get("select") or [""])[0] else "")
+            if code == 303:
+                self.send_response(303)
+                self.send_header("Location", back)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            body = ('<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Factory Floor</title>'
+                    f'<style>{CSS}</style></head><body><main><div class="alert lvl-caution" role="status">{e(words)}'
+                    f'</div><p><a href="{e(back)}">Back to the floor</a></p></main></body></html>\n').encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def send_event(self, name, data):
+            self.wfile.write(f"event: {name}\ndata: {json.dumps(data)}\n\n".encode("utf-8"))
+            self.wfile.flush()
+
+        def events(self, select=None):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+            seen, last, beat = -1, live.last_id(), time.monotonic()
+            try:
+                while True:
+                    try:
+                        snap, version = live.snapshot_for(select)
+                    except FloorError:
+                        snap, version = None, seen
+                    if snap is not None and version != seen:
+                        model = live.model(snap, select)
+                        self.send_event("snapshot", {"taken_at": snap.get("taken_at"), "html": render_floor(model)})
+                        seen = version
+                    for row_id, event in live.handoffs(last):
+                        self.send_event("handoff", event)
+                        last = row_id
+                    if time.monotonic() - beat > 15:
+                        self.wfile.write(b": beat\n\n")
+                        self.wfile.flush()
+                        beat = time.monotonic()
+                    time.sleep(0.5)
+            except (BrokenPipeError, ConnectionResetError):
+                return
+    return Handler
+
+
+def cmd_serve(a):
+    live = Live(a)
+    live.refresh()
+    threading.Thread(target=live.loop, args=(a.interval,), daemon=True).start()
+    server = ThreadingHTTPServer(("127.0.0.1", a.port), make_handler(live))
+    server.daemon_threads = True
+    print(f"floor page: http://127.0.0.1:{server.server_address[1]}/", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    return 0
+
+
+TERMINAL_ACTIONS = {"answer": "answer", "chore-done": "chore_done", "restart": "restart"}
+
+
+def cmd_terminal_action(a, view):
+    """`sofa-floor terminal answer QUESTION (--option N | --words TEXT) [--condition TEXT]`, `chore-done CHORE` and
+    `restart SESSION` (STORY-465): the terminal view sends the action in place, by the route of the live page (the
+    inbox of hitl). Exit 0 when hitl has the request, 2 for an answer that is not an answer of the card, 1 when hitl does
+    not run or has a request for the same target."""
+    kind = TERMINAL_ACTIONS[view[0]]
+    form = {"select": [""]}
+    if kind == "answer":
+        form.update(question=[view[1]], option=[a.option or ""], typed=[a.words or ""], condition=[a.condition or ""])
+    else:
+        form["chore" if kind == "chore_done" else "session"] = [view[1]]
+    code, words = send_request(take_snapshot(a), inbox_dir(store_path(a)), kind, form, now_of(a))
+    if code == 303:
+        req = next(r for r in read_inbox(inbox_dir(store_path(a))) if r.get("id") == words)
+        print(f"sent to hitl: {req['line']}")
+        print("see its state with: sofa-floor inbox list")
+        return 0
+    print(f"sofa-floor: {words}", file=sys.stderr)
+    return 2 if code == 400 else 1
+
+
+def cmd_terminal(a):
+    view = a.view or []
+    if view and view[0] in TERMINAL_ACTIONS:
+        if len(view) != 2:
+            print("sofa-floor: terminal answer QUESTION, chore-done CHORE or restart SESSION takes 1 id", file=sys.stderr)
+            return 2
+        return cmd_terminal_action(a, view)
+    if not (view in ([], ["floor"], ["replay"]) or (len(view) == 2 and view[0] in ("station", "order"))):
+        print("sofa-floor: terminal takes nothing, floor, replay, station NAME, order ID, answer QUESTION, "
+              "chore-done CHORE or restart SESSION", file=sys.stderr)
+        return 2
+    snap = take_snapshot(a)
+    color = not a.no_color and sys.stdout.isatty() and not os.environ.get("NO_COLOR")
+    m = view_model(snap, now_of(a), "terminal")
+    if a.period == "selected" and not m["selected"]:
+        print("sofa-floor: the snapshot has no selected period; give --select", file=sys.stderr)
+        return 2
+    m["period"] = a.period or first_period(m)
+    m["scope"] = a.scope
+    if view == ["replay"]:
+        text = render_text_replay(m)
+    elif not view:
+        text = render_text(m, color)
+    elif view == ["floor"]:
+        text = render_text_floor(m, color)
+    elif view[0] == "station":
+        text = render_text_station(m, view[1], color)
+    else:
+        text = render_text_order(m, view[1], color)
+    sys.stdout.write(text)
+    return 0
+
+
+def cmd_artifact(a):
+    snap = take_snapshot(a)
+    page = render_html(view_model(snap, now_of(a), "artifact"), snap)
+    folder = os.path.dirname(os.path.abspath(a.out))
+    os.makedirs(folder, exist_ok=True)
+    with open(a.out, "w", encoding="utf-8") as f:
+        f.write(page)
+    print(f"artifact: {a.out}")
+    return 0
+
+
+def now_of(a):
+    if a.now:
+        t = parse_time(a.now)
+        if t is None:
+            raise FloorError("--now must be YYYY-MM-DDTHH:MM:SSZ")
+        return t
+    return datetime.now(timezone.utc)
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(prog="sofa-floor", description="The 3 views of the sofa factory floor (STORY-452), and "
+                                                               "the executive brief (STORY-456).")
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--db", help="the state store (else $SOFA_STATE_DB, else <main folder>/.sofa/state.db)")
+    common.add_argument("--config", help="the floor configuration (else <main folder>/.claude/sofa-floor.json)")
+    common.add_argument("--snapshot", help="read this snapshot file instead of taking a snapshot")
+    common.add_argument("--now", help="the time of the view, YYYY-MM-DDTHH:MM:SSZ (default: now)")
+    common.add_argument("--select", help="the period to select (STORY-453): day:DATE, week:DATE, release:last|PR or "
+                                         "dates:FROM..TO; each value covers it, and the replay shows its steps")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    t = sub.add_parser("terminal", parents=[common], help="print the terminal view")
+    t.add_argument("--no-color", action="store_true", help="no colour; each level keeps its shape and its word")
+    t.add_argument("--period", choices=PERIODS + ["selected"],
+                   help="the period of the cards (default: the selected period when --select gives one, else week)")
+    t.add_argument("--scope", choices=["line", "roadmap"], default="line",
+                   help="the scope of the value cards: this line (default) or the whole roadmap")
+    t.add_argument("view", nargs="*", metavar="VIEW",
+                   help="the level to show: nothing (the overview), floor, station NAME or order ID (STORY-451); or an "
+                        "action to send to hitl: answer QUESTION, chore-done CHORE or restart SESSION (STORY-465)")
+    t.add_argument("--option", help="answer: the number of the option of the card")
+    t.add_argument("--words", help="answer: the answer in words, for a card with no option or another answer")
+    t.add_argument("--condition", help="answer: a condition of the answer (optional)")
+    t.set_defaults(func=cmd_terminal)
+    r = sub.add_parser("artifact", parents=[common], help="write the HTML page of the published artifact")
+    r.add_argument("--out", required=True, help="the HTML file to write")
+    r.set_defaults(func=cmd_artifact)
+    i = sub.add_parser("inbox", parents=[common], help="the inbox of hitl: the answers of the live page (STORY-462)")
+    i.add_argument("action", choices=["take", "reply", "list"],
+                   help="take: print each new answer and mark it taken; reply: give the reply of hitl; list: print all")
+    i.add_argument("--id", help="reply: the id of the request")
+    i.add_argument("--text", help="reply: the 1-line reply of hitl")
+    i.set_defaults(func=cmd_inbox)
+    b = sub.add_parser("brief", parents=[common], help="print the executive brief of 1 period (STORY-456)")
+    b.add_argument("--period", choices=PERIODS + ["selected"],
+                   help="the period of the brief (default: the selected period when --select gives one, else week)")
+    b.add_argument("--out", help="write the brief to this file, not to stdout")
+    b.set_defaults(func=cmd_brief)
+    s = sub.add_parser("serve", parents=[common], help="serve the local live page on 127.0.0.1")
+    s.add_argument("--port", type=int, default=0, help="the port (default: a free port)")
+    s.add_argument("--interval", type=float, default=10.0, help="seconds between 2 snapshots (default 10)")
+    s.set_defaults(func=cmd_serve)
+    a = p.parse_args(argv)
+    try:
+        return a.func(a)
+    except FloorError as err:
+        print(f"sofa-floor: {err}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

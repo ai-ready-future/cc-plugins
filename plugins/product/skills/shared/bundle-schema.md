@@ -9,13 +9,14 @@ This document gives the format of the two OKF bundles. Every product skill obeys
 | Path | Type |
 |---|---|
 | `prd/index.md` | the bundle index. It holds `okf_version` |
-| `prd/log.md` | the log. Save and Migrate entries |
+| `prd/log.md` | the log. Learn, Report, Upgrade, Migrate and Forget entries, and a Set, Link or Unlink entry for each change by an agent |
 | `prd/product.md` | Product |
 | `prd/problems/` | Problem |
 | `prd/personas/` | Persona |
 | `prd/needs/` | Need |
 | `prd/journeys/` | Journey |
 | `prd/capabilities/` | Capability |
+| `prd/experiences/` | Experience |
 | `prd/scope/` | Scope |
 | `prd/metrics/` | Metric |
 | `prd/business/` | Business |
@@ -25,7 +26,7 @@ This document gives the format of the two OKF bundles. Every product skill obeys
 | `prd/decisions/` | Decision |
 | `prd/questions/` | Question |
 | `roadmap/index.md` | the bundle index. It holds `okf_version` |
-| `roadmap/log.md` | the log. Plan, Sync, State, Claim, and Run entries |
+| `roadmap/log.md` | the log. State, Sync, Claim, Run, Learn, Report, Upgrade, Migrate and Forget entries, and a Set, Link or Unlink entry for each change by an agent |
 | `roadmap/projects/` | Project. The bundle has exactly one Project page |
 | `roadmap/milestones/` | Milestone |
 | `roadmap/epics/` | Epic |
@@ -56,7 +57,9 @@ Rules for each page:
    and `generated`. The type fields follow. The relationships come last. The script writes the
    keys in the order that the schema gives. The frontmatter has no comments.
 2. `generated` is the OKF provenance field. It is a mapping `{ by: <string>, at: <UTC timestamp> }`.
-   The save code writes `generated` on each page.
+   The save code writes `generated` on each page. When a person gives `--actor human:<login>` to
+   `set`, `link` or `unlink`, `by` is `human:<login>`. When an agent gives `--actor agent:<id>`, `by`
+   is `prd/<version>`, and the command adds 1 line to `log.md` that names the agent (D-024).
 3. `status` is the page lifecycle: `draft`, `stable`, or `deprecated`. The work status of a roadmap
    item is `state`.
 4. The body starts with `# <ID>: <title>`. The page text follows. `product.md` and `closed.md` have
@@ -112,6 +115,7 @@ The customer selects a day and sees each free slot. One tap books the slot.
 |---|---|---|
 | `serves` | Need, Journey, Business, GTM → Persona | 1 or more for Need and Journey |
 | `addresses` | Capability → Need, Journey, Persona, Problem | 1 or more |
+| `describes` | Experience → Capability, Journey | 1 or more |
 | `depends_on` | Capability → Capability | 0 or more. No cycles |
 | `includes` | Scope → Capability, with a `priority` | 0 or more |
 | `measures` | Metric → Problem, Need, Journey, Capability | 0 or more |
@@ -178,6 +182,7 @@ rejects a page that a general OKF consumer would accept.
 | `OkfStatus` | `draft`, `stable`, `deprecated` |
 | `NeedKind` | `job`, `pain`, `outcome` |
 | `ScopeKind` | `release`, `non-goal`, `release-criterion` |
+| `ExperienceKind` | `structure`, `state-rule`, `interaction-rule` |
 | `MetricRole` | `north-star`, `kpi`, `counter` |
 | `KanoClass` | `must-be`, `performance`, `delighter` |
 | `RiskKind` | `risk`, `assumption` |

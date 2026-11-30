@@ -1,5 +1,147 @@
 # Changelog
 
+## 6.11.1
+
+### Fixed
+- `prd.py drift --show` gives only the format lines of `git log` on a machine with `log.showSignature=true`. Before, git printed the lines of the signature check before the format line of each signed commit: the `BASE:` line held them, and each one was a `CHANGE:` line. `drift --show` and the `created` date of `prd.py migrate` also made git start the check program (`gpg.program`) 1 time for each signed commit (STORY-591).
+- `prdlib/git.py` gives each `git log` and each `git show` the option `--no-show-signature` when the command word is the first argument, so each new `log` or `show` call through it gets the option too.
+
+## 6.11.0
+
+- Use `knowledge:ask` as the normal evidence reader before domain page reads. Requires knowledge 2.0.0 or later; the manifest dependency remains `knowledge` because it has no version floor field. The shared reader takes a question only and searches local registered graphs. No plugin-specific ponder is added.
+- Keep the PRD migration guard and exact state and trace queries.
+- Known single read queries leave the brain hook without regeneration; write commands retain regeneration and both checks.
+- Live checks and speed or cost measurements remain separate; offline tests do not establish a performance gain.
+
+## 6.10.0
+
+### Added
+- `prd.py github pull` and `prd.py github plan` take `--save-snapshot FILE`. They write the snapshot that they read from GitHub to FILE (mode 0600), and `github plan --snapshot FILE` (text or `--format json`) gives the same plan with no GitHub call. The pull and the plans of 1 sync read GitHub 1 time: about 745 GraphQL points for a board of 563 cards, in place of 1 read for each command (STORY-498). `github apply` reads GitHub again.
+
+### Changed
+- The `roadmap-sync` skill saves 1 snapshot in a `mktemp -d` folder in step 1, steps 5 and 6 read it, and step 7 removes the folder.
+
+## 6.9.0
+
+### Changed
+- The type form of the board is a value of the Project page, not a result of the token. The key `github.type_mode` of `PROJECT-01.md` takes `labels` or `issue_types`. Before, the sync read the text of `gh auth status` for the `admin:org` scope, so the same bundle gave a different plan on each machine, and a GitHub App in a team session (an empty `GH_CONFIG_DIR`) could not sync at all. Now no right of a token changes the mode (STORY-351).
+- A repository that a user owns takes `labels` when the page has no `type_mode`. A repository of an organization with no `type_mode` makes `github plan`, `apply` and `pull` stop with exit 2. The message names the key, the 2 values, the page path, and the number of issues with a `type:` label and with an issue type. `type_mode: issue_types` on a repository that a user owns stops with exit 2.
+- `gh.preconditions` reads the rights of the token with 1 GraphQL call (`viewer`, `viewerCanCreateIssues`, `viewerCanAdminister`, `viewerCanUpdate`) and no longer runs `gh auth status`, `gh api user` or `gh api repos/<repo>`. A classic token still needs the `project` and `repo` scopes, from its `X-OAuth-Scopes` header. A token with no such header (a GitHub App) is checked by the viewer fields. A token that cannot make issues, or cannot write the Project, stops with the permission that it needs. The snapshot holds `rights` in place of `org_write`; an old snapshot file with `org_write` gives the same plan.
+- In the `issue_types` mode, the plan stops when it must make an issue type and the token is not an owner of the organization, and when an issue needs a new type and the token has no push access. `github apply` reads the type back from the PATCH reply and stops when GitHub dropped it.
+
+### Added
+- The enum `TypeMode` and the key `type_mode` of the Project page in the schema. `PROJECT-01.md` of this repository records `type_mode: labels`.
+
+## 6.8.6
+
+### Fixed
+- Concurrent `prd.py` writers on 1 checkout now lose no page change, and an agent log line names only a change that the page holds. Before, 12 `prd.py set` runs together on 12 pages kept only some of the changes, and each `Set` line of `--actor agent:<id>` was in `log.md` for a change that the page did not hold (STORY-441). Fixes #1960.
+- Each writer (`set`, `link`, `unlink`, `remove`, `new`, `regen`, `upgrade`, `github pull`, `drift --write` and `migrate --finish`) now reads, checks, changes, writes and logs inside 1 write lock. `set`, `link`, `unlink`, `remove`, `upgrade` and `migrate --finish` also run their regen inside that lock, and `regen` reads the whole tree after it takes the lock. `state`, `log`, `claim`, `heartbeat`, `release`, `expire` and `drift --accept` were correct, and have a test now.
+- When many writers run together, a writer waits longer for the lock. A writer (also one with a bad argument, such as an unknown ID) can exit 2 with the lock message "is held by another prd.py process". Run it again. After `run-checks`, look for its new Run page first, because `run-checks` can write that page and then exit 2 in its regen.
+- `drift --write` prints its lines after it writes the flags. A run that stops before the flag step ends prints no drift line.
+- The `work` and `checks-declare` skills tell the agent to wait and run the command again on the lock exit 2, except for `run-checks`, whose Run page can already be on disk.
+
+## 6.8.5
+
+### Fixed
+- The code and the tests of product have no old ruff F or E9 finding. `scripts/prdlib/runs.py` no longer imports `UsageError`, which it did not use, and the tests drop 9 unused imports. No behavior changes (STORY-430).
+
+## 6.8.4
+
+### Fixed
+- `prd.py set`, `link` and `unlink` with `--actor agent:<id>` now write the page. Before, they exited 1, because the OKF stamp `generated.by` has no `agent:` form. Now `generated.by` is `prd/<version>`, and each such command adds 1 line to `log.md` that names the agent (`Set`, `Link` or `Unlink`). A person actor and no actor write the same stamp as before, and no line (STORY-24, D-024). Fixes #295.
+
+## 6.8.3
+
+### Fixed
+- `check-plugin.sh`, which `check-relay.sh` and `check-superpowers.sh` call, finds a plugin in the Claude config folder: `$CLAUDE_CONFIG_DIR/plugins` when the variable is set, else `~/.claude/plugins`. Before, `/product:specifying-stories` and `/product:work` reported relay or superpowers as missing in a session with another config folder. A relative value gives no candidate (STORY-295, the rule of STORY-281).
+
+## 6.8.2
+
+### Fixed
+- `prd.py check` now fails with rule E2 for a `title`, `description`, `aliases` entry or `owner` that holds a line break or another control character. `prd.py new`, `set` and `link` refuse to write such a value. `generated.by` and `generated.at` follow the same rule. The body of a page keeps its line breaks.
+- Before, a title with a line break passed `check`. `regen` then wrote its second line as a line of its own into the generated `index.md` and into the LINKS and STATUS blocks. A CR or NEL character also made `regen` unstable.
+- The characters are each C0 control (LF, CR, VT, FF, ESC, tab), DEL, each C1 control (NEL, CSI), U+2028 and U+2029. The message names the first one as `U+XXXX`. To repair a page that now fails, replace the character with a space.
+- `prd.py init` refuses a `--title` or `--description` with such a character. It writes nothing.
+- `prd.py regen` and `regen --check` refuse a page that holds such a character in a value that `regen` copies into a generated file. They exit 1, print one line for each page with its path and the field, and write no generated file. Before, `regen` wrote the second line of a hand-edited title into the generated files, and no workflow runs `check`. The rule is the same function as E2, and it now holds each such value: `title`, `description`, `owner`, `state`, `blocked_by`, the `priority` of an `includes` or `traces` entry, `generated.by`, `generated.at`, each link of each field and the name of the field (these two go to `links.tsv`). The message says that the generated files are not updated and that a page change made before this step is kept: `set`, `link`, `unlink`, `remove`, `run-checks`, `init`, `upgrade` and `migrate --finish` write their own change first, then stop at this step on a hand-edited bad page. To repair, edit the field and run `prd.py regen`.
+- A page whose file name, or the name of a folder above it, holds a line break or another control character is now refused. This is a visible change. `prd.py check` reports it as E2 ("the file name"), and `regen`, `regen --check`, `set`, `link`, `upgrade` and the other commands that call `regen` stop at the regen step. Before, `regen` copied the file name into each index, each STATUS row, each LINKS block and `links.tsv`, so a file named `FEATURE-02<LF>* [FORGED](x.md) - f.md` wrote a forged line into them, and `check` reported 0 errors. To repair, rename the file. The path in each message is still written with escapes. 5 tests of 6.8.1 (issue 1906) built such a file name and expected these commands to succeed; they now expect the refusal, with the path still escaped.
+- `github pull --adopt` folds the title and the first line of an issue body into one line. Each such character becomes a space. A body with CR LF line ends no longer stops the adopt.
+- `prd.py` now checks the `--actor` of each command that takes one: `set`, `link`, `unlink`, `remove`, `log`, `drift`, `state`, `claim`, `heartbeat`, `release`, `expire` and `run-checks`. It must be `human:<login>` or `agent:<id>` for the whole text. Before, `set`, `link`, `unlink`, `remove`, `log` and `drift --accept` took any text, and a line break in the actor wrote a second line into `log.md`. The pattern of the schema ends in `$`, which matches before a final line break. The new check does not.
+- The change has three visible results. `process:<id>` is no longer an accepted `--actor` for those 6 commands. `drift --accept` with a `process:` actor or a malformed actor exits 2, not 1. An `agent:` actor still exits 1. An empty `--actor` exits 2.
+- `prd.py log` still folds each run of whitespace in its text into one space, so a line break in the text never made a second line. It now also refuses a control character that the fold leaves, such as ESC.
+- `log.md` has one writer, `logbook.append_entries`. It now writes each control character that is still in a line as an escape. A value from a file name or a snapshot cannot start a line of its own.
+- `escape_controls` (6.8.1) now also writes U+2028 as `\u2028` and U+2029 as `\u2029`.
+
+Fixes #1915 and #1928.
+
+## 6.8.1
+
+### Fixed
+- A text of `prd.py` that prints a value that someone else wrote no longer lets that value forge a line or move the cursor. A line break, an ESC, another C0 control, DEL, or a C1 control (for example `0x9b`) in the value now prints as `\xNN`. Before, a page with a link value that held a line break gave an E4 finding of 2 lines, and the second line could read as a finding of another page. The same text came from `prd.py new`, `set` and `link` for a target that they refuse. The fix covers each text that prints a frontmatter value, a page name, a GitHub snapshot value, a YAML error, or a value that the caller gives: the findings of `check` (E1 to E6, E9, W8, and the page name of each finding), the errors of the commands, the lines of `prd.py github plan`, `apply` and `pull`, and the lists of `list`, `ready` and `stage`. One helper, `prdlib/textsafe.py`, writes the escape. A text that is a constant, a generated ID, or a member of a closed set is unchanged. The page body and the diff lines of `prd.py drift --show`, and the output of a declared check, are shown as they are, on purpose. A text with a clean value prints as before. Fixes #1906.
+
+## 6.8.0
+
+### Added
+- `prd.py check` rule W9 (warning): a Story is in another milestone than its parent, or has no milestone while its parent has one. The parent can be a Feature or an Epic. A Task or a Feature gets no W9. A Story, a parent, or a parent `milestone` that is not a valid path gives no W9 and no note, because E2 reports that value and a line break in it would forge a line. The error of `prd.py new` for a parent milestone that cannot be copied writes each control character of the value as `\xNN`. With `--strict`, W9 gives exit 1, as each warning does. To clear it, run `prd.py set <STORY-ID> milestone=<the milestone of the parent>`, or give the Story a parent in its own milestone. The label of the whole-graph rule in a partial scan (`--bundle prd`) is now `W1-W9` (STORY-427).
+
+### Changed
+- `prd.py new Story` copies the `milestone` of its parent when the Story has a parent and no `milestone` (`--link milestone=` or `--set milestone=`). A parent with no milestone gives the Story none. A given `milestone` that differs from the milestone of the parent stays, and `new` writes 1 line `note: <ID>: ...` to stderr with the text of W9. The exit code is 0, and stdout holds the path only. When the milestone of the parent cannot be copied (its page does not exist, has another type, or has no valid path), `new` exits 1 and writes no page.
+- `/product:stories-identify` no longer shows `--link milestone=` in its example command, and it tells that `prd.py new` copies the milestone of the feature. `skills/shared/roadmap-model.md` states the rule. A later change of the milestone of a parent does not change the milestone of its Stories.
+- The Progress cell of a Milestone row counts each page whose `milestone` names it, so a new Story now counts there, as each Story on `main` already does.
+
+## 6.7.1
+
+### Fixed
+- `prd.py github pull` no longer stops with `human:<app>[bot] is not an actor` when a GitHub App closed an issue or moved a card. A login that ends with `[bot]` is an agent, not a person: the Event line names `agent:<slug>-bot` (`example-app[bot]` gives `agent:example-app-bot`), and the issue (`#<n>`) is the approval of the change, as `product:roadmap-sync` already tells an agent. A cancel or a reopen by an App needs a hitl card or a D-id (DECISION-04), so the pull writes nothing for it and reports a conflict with the `prd.py state ... --approved-by` command. The same holds when the gh login of the session is the App.
+- The GraphQL read of the closer asks for `__typename`. For an App, GraphQL gives `Bot` and the slug with no `[bot]`, so the reader adds `[bot]` (the form of REST). Before, an App closer reached the pull as a plain login.
+
+## 6.7.0
+
+### Changed
+- `/product:specifying-stories` reads the Experience pages of a Feature and its Stories (Step 1 item 2b): the pages that describe a Capability or a Journey that they trace, and the pages that they trace directly, with no deprecated page. Each kept page is a Decisions row with the source `EXPERIENCE-<NN>` and the treatment "Inherit", the "UI surface" area of the Design section names it with its `kind` and its title, and a spec choice against it is a conflict row. A product with no Experience page gets the same spec as before (STORY-243).
+
+## 6.6.0
+
+### Added
+- The experience lens (`/product:explore experience`), a satellite lens for a product with a user interface. It opens when both Journeys and Capabilities are met. Its first question asks if the product has a user interface whose look and behavior matter to the outcome. On "no", the finding is one Decision page "The product needs no experience lens" and the lens is `complete`. The six spine lenses still make the PRD ready for planning (STORY-242).
+- The lens guide "Experience (satellite)": one question set for each `kind` (`structure`, `state-rule`, `interaction-rule`), and the rule "1 fact, 1 page" that sends a flow to a Journey page, an unusual situation to a Capability page, and an accessibility level to a Constraint page.
+- `/product:learn` writes an Experience page with its `kind` and one or more `describes` targets. A finding of the experience lens with no `describes` target is not written.
+
+### Changed
+- The product hat keeps design tokens and design-system component names out of the PRD. `/product:learn` takes them out of a finding and keeps the rest of the finding. They go to a `Convention` page of the system design.
+
+## 6.5.0
+
+### Added
+- The page type `Experience` in the PRD bundle (`prd/experiences/`, prefix `EXPERIENCE`). It holds a screen structure, a state rule, or an interaction rule, with a `kind` of `structure`, `state-rule` or `interaction-rule`. The required link `describes` (inverse "described by") points to a Capability or a Journey. A Story can trace an Experience page, and drift covers it (STORY-241).
+- The optional key `hash` of a `sources` entry: 6 hex characters, the form of `Trace.hash`.
+- `tests/fixtures/ui_product.py`: a builder of a made-up product with a user interface, for the tests of later stories.
+
+### Changed
+- `prd.py new`, `set` and `link` refuse a link target that does not exist or that has a type that the field refuses, before they write a file or take an ID. Before, only `prd.py check` found it, after the write. Each type has this rule.
+- The first page of a new folder in a bundle with a `manifest.md` writes the manifest again with the new `id_folders`, and `regen --check` and `check` name a manifest that lacks a folder that holds a page (rule E10). Before, only `prd.py upgrade` did it.
+
+## 6.4.7
+
+### Changed
+- The issue offer of `product:learn` shows the full issue body, asks a second question that says that `ai-advanced-futures/cc-plugins` is public, and opens the issue only after a yes to the second question (STORY-286). Before, it opened the issue after the first yes, which was to the offer and not to the text.
+
+## 6.4.6
+
+### Fixed
+- `set` and `new --set` keep a date or a time as the text that you give. Before, `set` refused each date, also in a date field such as `target_date`, and `new --set` wrote a time such as `2026-11-09T19:00:00Z` as `2026-11-09T19:00:00+00:00` (STORY-276).
+
+## 6.4.5
+
+### Changed
+- `probe-plugin.sh` finds another plugin in the Claude config folder: `$CLAUDE_CONFIG_DIR` when it is set, else `~/.claude`. Before, a session with the variable set found no install of another plugin, and the step that needed it gave no result and no error (STORY-281).
+
+## 6.4.4
+
+### Changed
+- The plugin finder does not take a plugin from the `.claude/plugins/` folder of the project (STORY-202).
+- The same holds for the finder of `relay` and `superpowers` in `check-plugin.sh`.
+
 ## 6.4.3
 
 ### Changed

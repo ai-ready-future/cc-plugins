@@ -15,10 +15,11 @@ import yaml
 
 from . import DataError, git
 from .graph import CYCLE_FIELDS, FIELD_TARGETS, find_cycle, level_of, \
-    relative_target, target_path, targets_of
+    milestone_difference, relative_target, target_path, targets_of
 from .page import load_page, normalise, safe_load, split_frontmatter
 from .registry import BY_DIRECTORY, CLOSED_STATES, DELIVERED_STATES, TYPES
-from .schema import validate_frontmatter
+from .schema import path_problems, validate_frontmatter
+from .textsafe import escape_controls
 from .times import parse_time
 from .tree import BUNDLES, bundle_dir, iter_pages
 
@@ -41,7 +42,14 @@ class Issue:
     message: str
 
     def text(self) -> str:
-        return f"{self.level}: {self.file}:{self.line} [{self.rule}] {self.message}"
+        # The one place that escapes a finding: `file` and `message` hold a
+        # page name, a frontmatter value or a git text, and a site that builds
+        # a message puts the raw value in. A site must not escape it too: the
+        # escape here would hide a missing site escape from every test, and
+        # a new rule gets this one for free. `report` escapes the SKIP line
+        # the same way, because that line does not come through here.
+        return (f"{self.level}: {escape_controls(self.file)}:{self.line} "
+                f"[{self.rule}] {escape_controls(self.message)}")
 
 
 def _relative(root: Path, path: Path) -> str:
@@ -76,7 +84,8 @@ def check_page(root: Path, bundle: str, path: Path):
                       "the frontmatter has no `type`")], None, text
 
     issues = [Issue(rel, 1, ERROR, "E2", message)
-              for message in validate_frontmatter(type_name, frontmatter)]
+              for message in path_problems(rel)
+              + validate_frontmatter(type_name, frontmatter)]
 
     spec = TYPES.get(type_name)
     directory = path.parent.name
@@ -217,7 +226,7 @@ def _spec_owners(root: Path) -> dict:
 
 
 def check_warnings(root: Path, pages: dict) -> list[Issue]:
-    """W2 to W8. Each one is advice. Only --strict makes it an error."""
+    """W2 to W9. Each one is advice. Only --strict makes it an error."""
     issues = []
     children = {}
     for path, (_bundle, frontmatter, _text) in pages.items():
@@ -264,6 +273,16 @@ def check_warnings(root: Path, pages: dict) -> list[Issue]:
             issues.append(Issue(rel, 1, WARN, "W7",
                                 "the Story is ready and has no `spec`. Run "
                                 "`/product:specifying-stories` on its Feature."))
+        # W9: a Story is in the milestone of its parent (STORY-427). A parent
+        # that is not in `pages` gives no W9, because E4 reports the link.
+        parent = frontmatter.get("parent")
+        if type_name == "Story" and isinstance(parent, str) and parent:
+            found = pages.get(target_path(root, bundle, parent))
+            if found is not None:
+                text = milestone_difference(frontmatter.get("milestone"),
+                                            parent, found[1].get("milestone"))
+                if text:
+                    issues.append(Issue(rel, 1, WARN, "W9", text))
     # W8 reads the spec files, not the bundle pages, so it sits after the
     # page loop. A Story that two specs list would start two builds of one
     # file.
@@ -309,7 +328,7 @@ def check_generated(root: Path, pages: dict) -> list[Issue]:
 WHOLE_GRAPH_RULES = {
     "E4-E8": check_graph,
     "E9": check_runs_unchanged,
-    "W1-W8": check_warnings,
+    "W1-W9": check_warnings,
     "E10": check_generated,
 }
 
@@ -354,7 +373,8 @@ def report(issues: list[Issue], strict: bool, fmt: str) -> int:
             if issue.level == SKIP:
                 # A skipped rule changes no count and no exit code. The line
                 # says the rule did not run.
-                print(f"SKIP: {issue.rule} ({issue.message})")
+                print(f"SKIP: {escape_controls(issue.rule)} "
+                      f"({escape_controls(issue.message)})")
             else:
                 print(issue.text())
         # The last line is the summary (brain standard section 9).

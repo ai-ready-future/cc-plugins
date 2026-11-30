@@ -7,7 +7,7 @@ This plugin plans the go-to-market work of a product. It builds the brand identi
 The plugin treats the go-to-market work of a company as one system, from brand identity to closed revenue. It uses three sources of truth at the same time:
 
 1. **What the product does.** The plugin scans the codebase when you agree. It also reads the output of the optional `value-ip` plugin.
-2. **What customers need.** The plugin reads the output files of `jtbd-market-discovery` and `competitive-intelligence`.
+2. **What customers need.** The plugin reads the knowledge graphs of `jtbd-market-discovery` and `competitive-intelligence`.
 3. **What the masters say works.** The plugin uses the work of Kotler, Moore, Sinek, Miller, Aaker, Rackham, Pine, and Cornell marketing science.
 
 ### Moral marketing
@@ -63,7 +63,7 @@ The plugin has 13 commands. Each command runs in the main conversation and asks 
 
 | Command | What it does | What it asks |
 |---|---|---|
-| `/gtm:run` | Builds the full GTM package. It starts the orchestrator, and the orchestrator runs the agents in four waves. | Your role, the business stage, and the primary goal. For an idea or pre-PMF stage, it shows the Sean Ellis test and asks if you want to continue. Then it asks if it may scan the codebase, and which files to read. When a score is from 0.60 to 0.84, it asks you to rerun the agent or to override the score. |
+| `/gtm:run` | Builds the full GTM package. It starts the orchestrator to prepare the session, then it starts the agents in four waves itself. | Your role, the business stage, and the primary goal. For an idea or pre-PMF stage, it shows the Sean Ellis test and asks if you want to continue. Then it asks if it may scan the codebase, and which files to read. When a score is from 0.60 to 0.84, it asks you to rerun the agent or to override the score. |
 | `/gtm:setup` | Shows how to add each optional MCP server, then writes `.gtm-mcp-status.json`. | Which servers to set up, one by one. It skips a server that is connected. It asks for no token. |
 | `/gtm:learn [path]` | Reads call transcripts, win and loss notes, and playbooks, and extracts GTM intelligence. | The place of the knowledge files, when you give no path. The option `--notion` reads from Notion. |
 | `/gtm:audit [path]` | Gives each claim of one file a Truth Tier, and writes a cleaned copy. | Which file to audit, when you give no path. The option `--all` audits all files in `gtm-output/`. |
@@ -81,12 +81,13 @@ The three commands `/gtm:marketing:brand`, `/gtm:marketing:launch`, and `/gtm:ma
 
 ## Skills
 
-The plugin has 30 skills. A skill gives a framework or a rule to an agent or to you.
+The plugin has 33 skills. A skill gives a framework or a rule to an agent or to you.
 
 - **Frameworks (16):** `frameworks-aaker-brand-equity`, `frameworks-aarrr-metrics`, `frameworks-ansoff-growth`, `frameworks-campbell-hero`, `frameworks-challenger-sale`, `frameworks-growth-loops`, `frameworks-kotler-stp`, `frameworks-meddpicc`, `frameworks-miller-storybrand`, `frameworks-moore-chasm`, `frameworks-pine-experience`, `frameworks-plg-playbook`, `frameworks-pmf-signal`, `frameworks-ries-trout`, `frameworks-sinek-why`, `frameworks-spin-selling`.
 - **Integrity (3):** `integrity-audit`, `integrity-moral-marketing-principles`, `integrity-truth-tier-system`.
 - **Marketing (5):** `marketing-brand-identity`, `marketing-content`, `marketing-gtm-funnel`, `marketing-launch`, `marketing-unified-funnel`.
 - **Sales (4):** `sales-pe-portfolio-prospecting`, `sales-pipeline`, `sales-pitch`, `sales-prospecting`.
+- **Runners for a coach plugin (3):** `marketing-launch-runner`, `marketing-brand-runner`, `marketing-funnel-runner`. Each one runs the matching command for a coach plugin, asks you nothing, and publishes nothing.
 - **Sales compensation (2):** `sales-comp-gate-review` runs the sales-comp precondition gate. It asks you the five preconditions, then writes a deterministic `proceed`, `pause`, or `re_pause` recommendation. `agentic-pricing-comms` holds six stakeholder message templates for a change to agentic pricing.
 
 ## Inputs
@@ -94,11 +95,14 @@ The plugin has 30 skills. A skill gives a framework or a rule to an agent or to 
 - Your answers to the questions of each command.
 - Files that you name for `/gtm:learn` and `/gtm:audit`.
 - The codebase, only when you agree to the scan. The scan is read-only.
-- The output files of other plugins, when they are in the project:
-  - `competitive-intelligence`: the files in `.competitive-intelligence/`.
-  - `jtbd-market-discovery`: the files in `.jtbd-market-discovery/`.
-  - `pricing`: the pricing files that the plugin finds, such as `evc-analysis.json`.
-  - `value-ip`: the scorecard at `.value-ip/<run>/output/value-ip-scorecard.md`. This plugin is optional. The GTM steps work without it.
+- The knowledge graphs of two plugins, when the project has them. Step 3 of `/gtm:run` runs `scripts/plugin_integrator.py`. It reads each graph through the save code of the plugin that wrote it. It does not read the files of that plugin.
+  - `competitive-intelligence`: the `Competitor`, `Offer`, and `SwotItem` pages of all runs, and the `LensResult` pages of the `jtbd-performance` lens. Make the graph with `/competitive-intelligence:discover` or `/competitive-intelligence:analyze`.
+  - `jtbd-market-discovery`: the `Run`, `Outcome`, `Segment`, and result pages of the newest finished `discover` run. Make the graph with `/jtbd-market-discovery:discover`.
+  - The plugin writes a copy of each page list to `.gtm/upstream/<graph>/`. Each run of step 3 writes the copies again. The agents read the copies.
+  - If a graph is absent, the run goes on with no input from it. The plugin writes one line that starts with `NO-GRAPH:` or `GRAPH-READ-FAILED:` to `.gtm-graph-notes.txt` in the project folder (outside `.gtm/`, so the lines reach you also when `.gtm` is a link), and `/gtm:run` shows each line of that file.
+  - The plugin reads no old output file of these two plugins. If you have such a file, run the discover command again to make the graph.
+  - `pricing`: the file `right-price` that the plugin finds in the project.
+  - `value-ip`: the differentiators of the latest run in the `value-ip` graph (`.gtm/upstream/value-ip/results.json`), or else the scorecard at `.value-ip/<run>/output/value-ip-scorecard.md`. This plugin is optional. The GTM steps work without it, and a missing value-ip graph gives no note.
   - `aiml`: the `p15-trigger-event` file that `agentic-pricing-comms` reads.
 
 ## Outputs
@@ -139,9 +143,39 @@ Run `/gtm:setup` to add the servers. The fixed server names are `hubspot`, `apol
 `/gtm:setup` shows the setup in two ways:
 
 1. **Docker MCP Toolkit.** Use this way when you have the toolkit.
-2. **A script or a `claude mcp add` line.** Run `bash "${CLAUDE_PLUGIN_ROOT}/scripts/setup_mcp.sh" <name>` in your own terminal. `<name>` is `all`, `hubspot`, `apollo`, `ahrefs`, `ga4`, `notion`, `slack`, or `canva`. The script asks for each token in your terminal, and it gives the token to `claude mcp add-json`. Or copy the `claude mcp add` line that the command shows.
+2. **A script or a `claude mcp add` line.** Run `bash "${CLAUDE_PLUGIN_ROOT}/scripts/setup_mcp.sh" <name>` in your own terminal. `<name>` is `all`, `hubspot`, `apollo`, `ahrefs`, `ga4`, `notion`, or `canva`. The script asks for each token in your terminal, and it gives the token to `claude mcp add-json`. Or copy the `claude mcp add` line that the command shows.
 
 A server that you add has tools named `mcp__<server>__<tool>`. To check the names in your session, run `/mcp`.
+
+The script `setup_mcp.sh` starts each server at a pinned version:
+
+| Server | Package | Version | Maintainer |
+|---|---|---|---|
+| `hubspot` | `@hubspot/mcp-server` | 0.4.0 | HubSpot |
+| `apollo` | `@thevgergroup/apollo-io-mcp` | 3.0.0 | 1 person, not Apollo.io (third party) |
+| `notion` | `@notionhq/notion-mcp-server` | 2.6.1 | Notion |
+| `canva` | `@canva/cli` | 2.17.0 | Canva |
+| `google-analytics` | `analytics-mcp` | 0.8.0 | Google (from PyPI, started with `uvx`) |
+
+`ahrefs` is the hosted server of Ahrefs. A pin holds the version of the package, not of the packages that it needs. A server that you added before this version keeps its old package: the script warns you, and you run `claude mcp remove <server>` and then the script again.
+
+Slack has no step in the script. The package `@modelcontextprotocol/server-slack` is deprecated, and the hosted server of Slack (`https://mcp.slack.com/mcp`) takes only a registered Slack app, and has no tool named `slack_post_message`. To post from `/gtm:marketing:launch`, add your own server with the name `slack` that gives this tool. Without it, the command writes no Slack post. The official Slack plugin gives other tool names, so the command does not use them.
+
+The scopes and rights that the script asks for:
+
+| Scope or right | Who needs it |
+|---|---|
+| `crm.objects.contacts.read` | `sales-agent` |
+| `crm.objects.companies.read` | `sales-agent` |
+| `crm.objects.deals.read` | `funnel-agent` |
+| Google Analytics role Viewer | `funnel-agent`, `marketing-agent` |
+| Notion capability Read content | `/gtm:learn` |
+
+The Notion step asks for Read content only. `/gtm:marketing:launch` step 10 names a Notion tool that this server does not give, so the step writes no Notion page with it.
+
+The script asks for no HubSpot write scope. HubSpot has no read-only scope for marketing emails, so the script asks for no scope for them.
+
+`claude mcp add-json` reads its JSON only from its argument, not from standard input. So while the script runs, another user of the machine can read the token with `ps`: the machine must be single-user while the script runs. Claude Code then keeps the token in its configuration file. To keep a token out of both, put a reference in the JSON in place of the token, between single quotes (`"PRIVATE_APP_ACCESS_TOKEN":"${GTM_HUBSPOT_TOKEN}"`), and set that variable in the shell that starts Claude Code. Claude Code reads it when the server starts.
 
 When a server is missing, the step uses a fallback:
 
@@ -151,31 +185,58 @@ When a server is missing, the step uses a fallback:
 
 ### Plugins from outside this marketplace
 
-An agent calls a skill of these plugins with the `Skill` tool, only when the plugin is in the session. Without the plugin, the agent runs its own short path, and its output names the plugin as an option.
+The command `/gtm:run` calls the skills `enterprise-search` and `customer-support` with the `Skill` tool, only when the plugin is in the session. No agent calls a skill. Without the plugin, the agent runs its own short path, and its output names the plugin as an option.
 
-| Plugin | Used for |
+| Plugin | How this plugin uses it |
 |---|---|
-| `enterprise-search` | Searching the knowledge base (knowledge agent). |
-| `customer-support` | Churn signals and ticket summaries (knowledge agent). |
-| `sales` | Call prep, battlecards, and prospect research (sales agent). |
-| `marketing` | Content drafts and performance reports (marketing agent). |
-| `data` | SQL queries and data exploration (funnel agent). |
-| `value-ip` | Survived IP claims that anchor the positioning (brand agent and integrity agent). |
-| `tech-contracts` | The review and the negotiation of a redlined vendor contract (sales agent). Without it, the sales agent reviews the redlines itself and says that no `tech-contracts` review ran. |
+| `enterprise-search` | `/gtm:run` calls its skill to search the knowledge base, and gives the answer to the knowledge agent. |
+| `customer-support` | `/gtm:run` calls its skill for churn signals and ticket summaries, and gives the answer to the knowledge agent. |
+| `sales` | No call. The sales agent does the account research and the prospecting itself, and its output names `sales:call-prep` and `sales:prospect-research` as options. |
+| `marketing` | No call. The marketing agent writes the content drafts and the performance summary itself, and its output names `marketing:draft-content` and `marketing:performance-report` as options. |
+| `data` | No call. The funnel agent estimates the conversion rates itself, and its output names the `data` plugin as an option for SQL queries. |
+| `tech-contracts` | No call. The sales agent reviews the redlines of a vendor contract itself, says that no `tech-contracts` review ran, and names `tech-contracts:review` and `tech-contracts:negotiate` as options. |
 
-Two of these plugins, `value-ip` and `tech-contracts`, are optional plugins from outside this marketplace. The plugin works without them. This README gives no install line for `value-ip`.
+`tech-contracts` is an optional plugin from outside this marketplace. The plugin works without it.
 
 ### Plugins of this marketplace
 
-`competitive-intelligence`, `jtbd-market-discovery`, and `pricing` write files that this plugin reads. `aiml` writes the `p15-trigger-event` file. Run them before `/gtm:run`.
+`competitive-intelligence` and `jtbd-market-discovery` save a knowledge graph that this plugin reads. `pricing` writes a file that this plugin reads. `aiml` writes the `p15-trigger-event` file. Run them before `/gtm:run`. To read a graph, this plugin needs the plugin that wrote it, and its Python dependencies (`uv` gives them). Set `GTM_GRAPH_PYTHON` to the Python that runs the save code when you do not use `uv`. `value-ip` is optional and is in this marketplace: it saves the brain of its runs, and this plugin reads the survived IP claims of its latest run, which the brand agent and the integrity agent use to anchor the positioning. Install it with `claude plugin install value-ip@cc-plugins`.
+
+## Grants that a caller must give
+
+A plugin run of this plugin gets no permission from its own tools list. The session that starts it must give these grants, or a run in the default mode refuses the calls and writes no result. `<plugin root>` is the absolute path of the install folder of this plugin. `<answers path>` is the file that the `plugin-run` block names, and it needs a grant only when it is outside the project. Each is an absolute path, so a rule has 2 slashes, for example `Read(//srv/plugins/pricing/**)`. `caller-grants.json` holds the same list.
+
+<!-- caller-grants:start -->
+```
+Bash(uv run <plugin root>/scripts/result_name.py*)
+Bash(uv run "<plugin root>/scripts/result_name.py*)
+Edit(/.gtm/**)
+Read(/<plugin root>/**)
+Read(/<answers path>)
+WebSearch
+mcp__ahrefs__get_keyword_ideas
+mcp__ahrefs__get_search_volume
+mcp__google-analytics__run_report
+mcp__google-analytics__get_realtime_data
+mcp__hubspot__hubspot_get_marketing_emails
+```
+<!-- caller-grants:end -->
+
+- `WebSearch`: With no `WebSearch` grant, the run uses only the answers, and records a gap for each input that it lacks. Give this grant only in a session whose input you trust, because it lets the run send words of the case to the search provider in a query.
+- `mcp__ahrefs__get_keyword_ideas` and `mcp__ahrefs__get_search_volume`: With no `ahrefs` server, or no grant for it, the run uses `WebSearch`, and marks the data as approximate. Give this grant only in a session whose input you trust, because it lets the run send data of the case to the `ahrefs` server.
+- `mcp__google-analytics__run_report`, `mcp__google-analytics__get_realtime_data` and `mcp__hubspot__hubspot_get_marketing_emails`: With no `google-analytics` or `hubspot` server, or no grant for it, the run uses the numbers of the answers, and records a gap for each number that it lacks. Give this grant only in a session whose input you trust, because it lets the run send data of the case to the `google-analytics` or `hubspot` server.
+
+`business-case` does not give these grants. Each runner skill holds `WebSearch` and its MCP read tools in its own `allowed-tools`, so in the turn of the skill these calls do not ask.
+
+A person's command can write any path in the project, because its grant is `Write`. A runner skill writes only in `.gtm/`: its grant is `Edit(/.gtm/**)`, so each other write asks you.
 
 ## Privacy
 
 - The plugin reads the files that you name, the codebase only when you agree, and web pages with `WebSearch` and `WebFetch`.
 - An MCP server that you add can give CRM and prospect data. That data can hold personal data of contacts. The plugin writes it only into the project files in the table above.
 - The publishing steps (a Slack post, a Notion page) run only in a command that you run, and only when the server is added. A runner for a coach plugin never publishes.
-- An optional plugin that an agent calls with `Skill` reads the data that the agent gives it, for example the account and deal data of the sales agent.
-- The plugin writes no credential. `/gtm:setup` asks for no token. The script `setup_mcp.sh` reads each token in your terminal with `read -rsp` and gives it to `claude mcp add-json`.
+- An optional plugin that `/gtm:run` calls with `Skill` (`enterprise-search`, `customer-support`) reads the request that the command gives it.
+- The plugin writes no credential. `/gtm:setup` asks for no token. The script `setup_mcp.sh` reads each token in your terminal with `read -rsp` and gives it to `claude mcp add-json` (see "MCP servers" for the limit of this).
 
 ## Tests
 

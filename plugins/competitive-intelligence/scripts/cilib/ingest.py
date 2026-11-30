@@ -15,6 +15,7 @@ import json
 import re
 import shutil
 import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
 
 from cilib import DataError, UsageError, check, logbook, regen, schema, view, writer
@@ -28,14 +29,8 @@ MARK, COMPUTED = view.MARK, view.COMPUTED
 NO = object()
 
 # The files that a reader reads. `ingest` writes their pages and keeps the file with the same bytes.
-# The last reader story empties this list. Reader stories: STORY-92 (gtm) and STORY-89 (business-case).
-READER_FILES = (
-    "competitive-ecosystem.json",  # STORY-92
-    "swot-analysis.json",  # STORY-92
-    "swot-*.json",  # STORY-92
-    "jtbd-analysis.json",  # STORY-92
-    "results/*.json",  # STORY-89
-)
+# Empty since STORY-113 (D-056): the readers read the graph, so no file of a run stays beside it.
+READER_FILES = ()
 LENSES = ("jtbd-performance", "forces-analysis", "economic-value", "strategic-positioning",
           "technology-disruption", "loss-churn")
 QUADRANTS = (("strengths", "strength"), ("weaknesses", "weakness"), ("opportunities", "opportunity"),
@@ -43,8 +38,15 @@ QUADRANTS = (("strengths", "strength"), ("weaknesses", "weakness"), ("opportunit
 REC_LISTS = (("strategic_recommendations", "strategic", "recommendation"),
              ("tactical_actions", "tactical", "action"),
              ("monitoring_recommendations", "monitoring", "what_to_monitor"))
+# The lists of gaps.json: the one list `gaps` of the gatherer, and a list for each level, which a live run wrote
+# (STORY-220). An item of a level list with no `type` takes the level as its gap_type.
+GAP_LISTS = (("gaps", None), ("critical", "critical"), ("important", "important"), ("nice_to_have", "nice_to_have"))
 FINDING_ID = re.compile(r"\bf-\d+\b")
 PLACEHOLDER_MARKET = "Unnamed market"
+# A shared page (MERGED_KEYS) keeps the value of the newest run for each field (STORY-185).
+# `field_runs` names the run of each value. The order of 2 ingests does not change the graph.
+FIELD_RUNS = writer.FIELD_RUNS
+PERSON_RANK = ("\U0010ffff", "")  # a field that a person set (S1): newer than each run
 
 SCOPED_KEYS = {
     "Finding": lambda f: (f.get("competitor"), f.get("item_id") or fold(f.get("title"))),
@@ -72,6 +74,17 @@ MERGED_KEYS = {
 
 class Skip(Exception):
     """A file that this run cannot map. The file stays where it is."""
+
+
+def started(value) -> str:
+    """A start time that sorts. A run with no start time, or with a time that is not ISO 8601, is the oldest."""
+    try:
+        moment = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return ""
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return moment.astimezone(timezone.utc).isoformat()
 
 
 def kept(name) -> bool:
@@ -121,10 +134,13 @@ class Ingest:
         self.cids: dict[str, Path] = {}
         self.names: dict[str, Path] = {}
         self.notes: dict[str, str] = {}
+        self.files: list[Path] = []  # the files of the session, which process() sets (STORY-284)
         self.market_page = None
         self.run_p = None
         self.run_ref = None
         self.session_id = ""
+        self.ranks = {}
+        self.start_note = ""
         for path in page_files(self.dir):
             page = parse(path)
             if page.error or not page.type:
@@ -157,10 +173,13 @@ class Ingest:
         self.numbers[type_] += 1
         return self.dir / spec["directory"] / f"{spec['prefix']}-{number:02d}.md"
 
-    def upsert(self, type_, title, desc, *, fields=None, links=None, file=None, item=NO, ident=None):
+    def upsert(self, type_, title, desc, *, fields=None, links=None, file=None, item=NO, ident=None, placeholder=None,
+               gives=True):
         # A page that a run writes or adds to is a draft until the person accepts it with `learn` (row 6, row 10).
-        fm = {"type": type_, "title": clean(title), "description": clean(desc or title, 200) or clean(title, 200),
-              "status": "draft"}
+        # `placeholder` is the description of a new page when the file gives none. It never replaces a description.
+        # A run gets a `field_runs` entry only for a field that it gives: `gives=False` joins the page and claims none (M1).
+        fm = {"type": type_, "title": clean(title),
+              "description": clean(desc or placeholder or title, 200) or clean(title, 200), "status": "draft"}
         for slot, value in (fields or {}).items():
             if value is not None and schema.slot_ok(type_, slot, value):
                 fm[slot] = value
@@ -180,22 +199,43 @@ class Ingest:
             self.pages[path] = page
             self.index[key] = path
             page.fm = fm
+            claimed = {slot: self.session_id for slot in fm
+                       if gives and slot not in ("type", "status", "run") and (slot != "description" or desc)}
+            if type_ in MERGED_KEYS and claimed:
+                page.fm[FIELD_RUNS] = claimed
         else:
             page = self.pages[path]
             for slot, value in fm.items():
                 if slot == "run":
                     page.fm["run"] = list(dict.fromkeys(list(page.fm.get("run") or []) + value))
-                elif slot in ("type", "description") and type_ in MERGED_KEYS:
-                    continue
-                else:
+                elif type_ not in MERGED_KEYS or slot in ("type", "status"):
                     page.fm[slot] = value
+                elif gives and (slot != "description" or desc):
+                    self.merge(page, slot, value)
             page.dirty = True
+        if type_ == "Competitor":
+            self.follow_name(page)
         if file and item is not NO:
             page.fm.setdefault("record", {})[self.record_key(type_, file)] = item
         if file:
             idents = self.touched.setdefault(file, {})
             idents[str(ident if ident is not None else f"item-{len(idents) + 1}")] = self.ref(page)
         return page
+
+    def rank(self, run_id):
+        """The order of a run for a shared page: its start time, then its run_id (STORY-185)."""
+        if run_id == writer.PERSON_RUN:
+            return PERSON_RANK
+        return self.ranks.get(str(run_id), ("", str(run_id)))
+
+    def merge(self, page, slot, value):
+        """A shared page keeps the value of the newest run. In one run, the later file wins (STORY-185)."""
+        runs = page.fm.setdefault(FIELD_RUNS, {})
+        earlier = runs.get(slot)
+        if earlier is not None and slot in page.fm and self.rank(earlier) > self.rank(self.session_id):
+            return
+        page.fm[slot] = value
+        runs[slot] = self.session_id
 
     def record_key(self, type_, file) -> str:
         """A shared page holds the item of each run, so its key names the run. Any other page belongs to one run."""
@@ -244,6 +284,12 @@ class Ingest:
         title = f"{command} run {run_id}"
         self.run_p = self.upsert("Run", title, run.get("subject") or f"A run of {command}.", fields=fields)
         self.run_ref = self.ref(self.run_p)
+        # The rank of each run of the graph (STORY-185). No step of an ingest changes started_at after this line.
+        self.ranks = {str(p.fm["run_id"]): (started(p.fm.get("started_at")), str(p.fm["run_id"]))
+                      for p in self.pages.values() if p.type == "Run" and p.fm.get("run_id")}
+        raw = self.run_p.fm.get("started_at")
+        if raw and not started(raw):
+            self.start_note = f"note: run {run_id} has no readable started_at ({raw!r}); its values rank oldest"
         self.build_index()
         for page in self.run_pages("Competitor"):
             if page.fm.get("item_id"):
@@ -256,11 +302,15 @@ class Ingest:
                 self.run_p.fm[slot] = value
         self.run_p.dirty = True
 
-    def market(self, name=None):
+    def market(self, name=None, gives=None):
+        """The market page of the run. The run gives the name when it names the market (`name`, or its subject).
+        It joins the one market of the graph, and gives no field of it, when it names none (STORY-185)."""
         if self.market_page is None or name:
-            name = clean(name or self.run_p.fm.get("subject") or self.only_market())
+            given = clean(name or self.run_p.fm.get("subject"))
+            name = given or clean(self.only_market())
             self.adopt_placeholder_market(name)
-            self.market_page = self.upsert("Market", name, f"The market: {name}", fields={"name": name})
+            self.market_page = self.upsert("Market", name, f"The market: {name}", fields={"name": name},
+                                           gives=bool(given) if gives is None else gives)
             self.run_p.fm["market"] = self.ref(self.market_page)
             self.run_p.dirty = True
         return self.market_page
@@ -290,10 +340,14 @@ class Ingest:
 
     def source(self, resource, source_type=None, date=None, accessed_at=None, confidence=None, file=None, item=NO,
                ident=None):
-        return self.upsert("Source", resource, f"{source_type or 'A'} source", file=file, item=item,
-                           ident=ident or resource,
+        page = self.upsert("Source", resource, None, file=file, item=item, ident=ident or resource,
                            fields={"resource": resource, "source_type": source_type, "date": date,
                                    "accessed_at": accessed_at, "confidence": confidence})
+        # The description follows the kept source_type, so the 2 fields agree (STORY-185). A description that a
+        # person wrote stays.
+        if (page.fm.get(FIELD_RUNS) or {}).get("description") != writer.PERSON_RUN:
+            page.fm["description"] = f"{page.fm.get('source_type') or 'A'} source"
+        return page
 
     def source_item(self, name, entry, ident=None):
         if not isinstance(entry, dict):
@@ -317,11 +371,32 @@ class Ingest:
                 page.fm["run"] = list(dict.fromkeys(list(page.fm.get("run") or []) + [self.run_ref]))
                 page.dirty = True
                 self.names[fold(name)] = page.path
+                self.link_market(page)
+                # The run gives the name and the market of the page, so these fields follow the rule (STORY-185).
+                for slot, value in (("title", clean(name)), ("name", name), ("market", self.run_p.fm.get("market"))):
+                    if value is not None:
+                        self.merge(page, slot, value)
+                self.follow_name(page)
                 return page
-        page = self.upsert("Competitor", name, fields.pop("description", None) or f"A competitor: {name}",
+        page = self.upsert("Competitor", name, fields.pop("description", None), placeholder=f"A competitor: {name}",
                            fields={"name": name, **fields}, links={"market": self.ref(self.market())})
         self.names[fold(name)] = page.path
         return page
+
+    def link_market(self, page):
+        """A run that adds to a competitor of the graph studies the market of that competitor (STORY-185)."""
+        link = page.fm.get("market")
+        market = next((p for p in self.pages.values() if self.ref(p) == link), None) if link else None
+        if self.market_page is None and market is not None:
+            self.market(market.fm.get("name"), gives=False)
+
+    def follow_name(self, page):
+        """A placeholder description names the kept name, so it does not depend on the order (STORY-185)."""
+        text = clean(f"A competitor: {page.fm.get('name')}", 200)
+        if (page.fm.get(FIELD_RUNS) or {}).get("description") == writer.PERSON_RUN:
+            return
+        if fold(page.fm.get("description")) == fold(text):
+            page.fm["description"] = text
 
     def adopt_blank_competitor(self, name, website):
         """A file with a website finds the page that an earlier file with the same name and no website made."""
@@ -394,8 +469,8 @@ class Ingest:
         fields.update(competitor_type="ai_platform" if platform else entry.get("type"), item_id=entry.get("id"))
         if fields["website"]:
             self.adopt_blank_competitor(entry["name"], fields["website"])
-        page = self.upsert("Competitor", entry["name"], entry.get("description") or entry.get("capability")
-                           or f"A competitor: {entry['name']}", fields={"name": entry["name"], **fields},
+        page = self.upsert("Competitor", entry["name"], entry.get("description") or entry.get("capability"),
+                           placeholder=f"A competitor: {entry['name']}", fields={"name": entry["name"], **fields},
                            links={"market": self.ref(self.market())}, file=name, item=entry,
                            ident=entry.get("id") or entry["name"])
         self.names[fold(entry["name"])] = page.path
@@ -438,11 +513,11 @@ class Ingest:
                            links={"competitor": self.ref(comp), "source_pages": list(dict.fromkeys(sources))})
         return self.mark(page)
 
-    def gap(self, name, comp, g, ident=None):
+    def gap(self, name, comp, g, ident=None, kind=None):
         if not isinstance(g, dict) or not isinstance(g.get("description"), str):
             return g
         page = self.upsert("Gap", g["description"], g["description"], file=name, item=g, ident=g.get("id") or ident,
-                           fields={"gap_type": g.get("type"), "item_id": g.get("id")},
+                           fields={"gap_type": g.get("type") or kind, "item_id": g.get("id")},
                            links={"competitor": self.ref(comp) if comp else None})
         return self.mark(page)
 
@@ -463,10 +538,21 @@ class Ingest:
             skel["summary"] = COMPUTED
         return skel
 
+    def gap_competitor(self, g):
+        """The competitor that a gap names by `competitor_id`, or by `competitor` (an id or a name). A gap of more than
+        1 competitor ("both") or of an unknown name links no competitor, and a gap makes no Competitor page."""
+        for key in ("competitor_id", "competitor"):
+            value = g.get(key) if isinstance(g, dict) else None
+            if isinstance(value, str) and value in self.cids:
+                return self.pages[self.cids[value]]
+            if isinstance(value, str) and fold(value) in self.names:
+                return self.pages[self.names[fold(value)]]
+        return None
+
     def h_gaps(self, name, data):
         skel = dict(data)
-        self.each(skel, "gaps", lambda g, i: self.gap(
-            name, self.pages.get(self.cids.get(g.get("competitor_id"))) if isinstance(g, dict) else None, g))
+        for key, kind in GAP_LISTS:
+            self.each(skel, key, lambda g, i, kind=kind: self.gap(name, self.gap_competitor(g), g, kind=kind))
         return skel
 
     def lens_page(self, lens, comp, name, item, ident):
@@ -511,8 +597,30 @@ class Ingest:
         if comp is None and self.cids:
             comp = self.pages[next(iter(self.cids.values()))]
         if comp is None:
-            raise DataError(f"{name}: the run has no competitor to attach the lens to")
+            comp = self.analysis_competitor(name)
         return self.mark(self.lens_page("technology-disruption", comp, name, data, "technology"))
+
+    def analysis_competitor(self, name):
+        """The competitor of the analysis-<competitor>.json of the session, as h_analysis finds it (STORY-284).
+        An analyze session has no competitive-ecosystem.json, and h_analysis comes after this file in HANDLERS."""
+        found = {}
+        for path in self.files:
+            if not fnmatch.fnmatch(path.name, "analysis-*.json"):
+                continue
+            data = read_json(path)
+            if not isinstance(data, dict):
+                continue
+            cid = data.get("competitor_id") if isinstance(data.get("competitor_id"), str) else None
+            named = data.get("competitor") if isinstance(data.get("competitor"), str) and data["competitor"].strip() else None
+            if cid or named:
+                found.setdefault(fold(named) if named else cid, (cid, named, path.name))
+        if len(found) > 1:
+            raise DataError(f"{name}: the run has no competitor to attach the lens to, and the analysis files name "
+                            f"{len(found)} competitors ({', '.join(f[2] for f in found.values())})")
+        if not found:
+            raise DataError(f"{name}: the run has no competitor to attach the lens to")
+        cid, named, _ = next(iter(found.values()))
+        return self.comp_by_id(cid, named)
 
     def h_analysis(self, name, data):
         comp = self.comp_by_id(data.get("competitor_id"), data.get("competitor"))
@@ -719,7 +827,7 @@ class Ingest:
         return hits[0] if len(hits) == 1 else None
 
     def result_file(self, name, data):
-        skel_name = f"results/{name}"
+        skel_name = name
         for gap in data.get("gaps") or []:
             if isinstance(gap, dict):
                 label = clean(gap.get("label")) or "A gap"
@@ -794,6 +902,10 @@ HANDLERS = (
     ("battle-card-*.md", "h_battle_card"),
 )
 
+# The handlers whose file the Run page holds by design: in Run fields (metadata, context), in the Run body (notes),
+# or only in `file_meta` (monitoring, plan). Such a file can give no item page, and ingest still removes it (STORY-217).
+RUN_PAGE_HANDLERS = ("h_metadata", "h_context", "h_notes", "h_monitoring", "h_plan")
+
 
 def handler_for(ing, spec):
     if isinstance(spec, str):
@@ -840,6 +952,7 @@ def process(ing, files, result):
     """Map each file to pages. Return the names of the files that were ingested."""
     done, notes = [], []
     claimed = set()
+    ing.files = list(files)
     for pattern, spec in HANDLERS:
         for path in files:
             if path.name in claimed or not fnmatch.fnmatch(path.name, pattern):
@@ -859,6 +972,8 @@ def process(ing, files, result):
             if skeleton is not NO:
                 store_skeleton(ing, path.name, skeleton)
             done.append(path.name)
+            if spec in RUN_PAGE_HANDLERS:
+                ing.touched.setdefault(path.name, {})  # so pages.json names the file
     if result is not None:
         ing.result_file(result[0], result[1])
     return done, notes
@@ -988,9 +1103,17 @@ def run(root, path=None, result_file=None, actor=None) -> list[str]:
             swap(root, tmp)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
-    removed = [name for name in done if not kept(name)]
+    # A file that no page holds stays where it is, so no data goes with no trace (STORY-217).
+    no_page = [name for name in done if name not in ing.touched]
+    removed = [name for name in done if name in ing.touched and not kept(name)]
     for name in removed:
         ((session or files[0].parent) / name).unlink()
+    halt = inside(root, result_file) if session is None and not files and result_file is not None else None
+    if halt is not None and halt.parent == root / CI_DIR:
+        # A halt with no session folder of its own: the Run page holds the values of the file (STORY-113, D-083).
+        # This code runs only after `swap`, so a failed ingest never gets here and the file stays.
+        halt.unlink()
+        lines.append(f"removed {halt.relative_to(root).as_posix()}")
     if session is not None:
         pages_path = session / "pages.json"
         known = read_json(pages_path).get("files", {}) if pages_path.is_file() else {}
@@ -998,8 +1121,10 @@ def run(root, path=None, result_file=None, actor=None) -> list[str]:
         pages_path.write_text(json.dumps({"run": ing.run_ref, "files": known}, indent=2, ensure_ascii=False) + "\n",
                               encoding="utf-8")
     lines += notes
+    lines += [f"NO PAGE: {name}: no page holds an item of the file, so ingest did not remove it" for name in no_page]
+    lines += [ing.start_note] if ing.start_note else []
     lines.append(f"ingested {run_id} as {ing.run_ref}: {len(done)} files, removed {len(removed)}, "
-                 f"kept {len(done) - len(removed)}")
+                 f"kept {len(done) - len(removed)}" + (f", no page {len(no_page)}" if no_page else ""))
     warnings = [i.text() for i in issues if i.level != ERROR]
     lines += warnings[:10] + ([f"... and {len(warnings) - 10} more warnings"] if len(warnings) > 10 else [])
     return lines

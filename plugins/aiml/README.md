@@ -2,7 +2,7 @@
 
 Helps a software engineer build an AI or ML feature. It covers the choice of approach (LLM, classical ML or hybrid), the design, the plan, a check of the plan, the starter code, training guidance, evaluation, and MLOps. You need no data science background. The plugin asks short questions and writes specs, plans and code.
 
-13 agents, 12 skills, 15 Python scripts.
+13 agents, 12 skills, 17 Python scripts.
 
 ## Install
 
@@ -29,7 +29,7 @@ Run the skills in this order. Each skill works alone, so you can start at any st
 
 `/aiml:tune` runs during training. `/aiml:evaluate` runs before training (it checks the dataset) or after training (it scores the model).
 
-The skills start the agents in the main conversation. No agent starts another agent. The skill `design` runs `feasibility_check.py` between the `design-analyst` runs and `design-agent`. Only 5 agents have `Bash` (`evaluate-agent`, `tune-agent` and the three producer agents), and no agent has `Skill`.
+The skills start the agents in the main conversation. No agent starts another agent. No agent has `Bash`, and no agent has `Skill`. The skills run the scripts, one command in each Bash call: `design` runs `feasibility_check.py`; `evaluate` runs `data_validator.py` and `metric_calculator.py`; `tune` runs `hyperparameter_validator.py`; and the three emitter skills run their emitters before they start the agent. An agent writes the input file of a script and reads its output file.
 
 `/aiml:orchestrate [phase]` reads `.aiml/handoff.json` and runs the next skill. With a phase name, it runs that skill.
 
@@ -128,6 +128,8 @@ The folder `scripts/` holds math and validation helpers and the helpers of the t
 | `p15_trigger_input_loader.py`, `p15_trigger_detector.py`, `p15_trigger_emitter.py` | The P15 trigger event |
 | `archetype_baseline_input_loader.py`, `archetype_baseline_aggregator.py`, `archetype_baseline_emitter.py` | The archetype baseline |
 | `_jsonschema_formats.py` | The shared format checker and the path of `schemas/` |
+| `_out_path.py` | The check that the output file of an emitter is inside `.aiml` |
+| `_safe_input.py` | The shared read of each `--input` file (a regular file of 8 MiB or less, with finite numbers) and the number types of the options |
 
 Example:
 

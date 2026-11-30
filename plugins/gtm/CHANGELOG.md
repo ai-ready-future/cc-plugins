@@ -1,5 +1,89 @@
 # Changelog
 
+## 1.12.7
+
+- Text only: `value-ip` is now a plugin of this marketplace, so the README and two agents no longer call it a plugin from outside, and the README gives its install line. Nothing that runs has changed.
+
+## 1.12.6
+
+- **feat:** `scripts/brain_read.py` also reads the latest run of the optional `value-ip` graph (`vip_graph.py results`) and writes it to `.gtm/upstream/value-ip/results.json`. `plugin_integrator.py` gives the path under the key `value_ip_graph`, and the orchestrator takes the survived claims from it, Tier 3, before it looks for the scorecard. A missing plugin, a missing graph or a run with no differentiator gives no note. The scorecard path stays.
+
+## 1.12.5
+
+- **fix:** the 3 runner skills (`marketing-brand-runner`, `marketing-funnel-runner` and `marketing-launch-runner`) grant `Edit(/.gtm/**)` in place of `Write`, so a plugin run writes files with the file tools only in `.gtm/`, and each other file tool write asks. Before, the bare `Write` let a route write any path in the project with no question. The 3 commands keep `Write(*)`. Step 9 of each runner says that a write outside `.gtm/` asks in a person's run (issue 1598, STORY-378).
+
+## 1.12.4
+
+- A claim that `brief.md`, an answer of the person, or `learned_knowledge` states as live now gets Tier 1 and the new evidence type `stated`, with its source (`brief.md:<line>`, `person:<question>`, `learned_knowledge.<key>`). `truth_tier_validator.py` counts `stated` with a source as Tier 1, and `stated` with no source as Tier 5. The rule is in `definitions/truth-tiers.md` and in Step B of `integrity-agent`, the same for each audit (STORY-204).
+- `brand-agent` gives each claim a source, and writes a statement with no source as an assumption: the list `assumptions` of `brand-identity.json` (new optional key of its schema), or a heading `## Assumptions` in a Markdown draft. The integrity audit does not count an assumption as a claim. The gate of STORY-177 does not change.
+- `integrity-agent` does not count a sentence that only tells the problem of the customer, shows empathy, gives a step, or asks the customer to act, unless it holds a number, a superlative, a comparative or a capability. An outcome of a Tier 1 capability that adds no other fact takes the tier and the evidence of that capability. `brand-agent` names the capability that gives each outcome.
+- The caution banner of an override names `.gtm/audit/<agent>-integrity.json`, the file that the audit writes. `definitions/directory-structure.md` names the same file.
+
+## 1.12.3
+
+- Each command names each script that it runs in its Bash grant (`scripts/<file> *`). Before, the grant `scripts/*` also permitted `uv run` of a file outside the scripts folder through a path with `..`, also a file of the project (STORY-283).
+
+## 1.12.2
+
+- Each optional web or MCP grant in `caller-grants.json` and in the README now has a warning: give the grant only in a session whose input you trust, because it lets the run send data of the case out of the session (STORY-277).
+
+## 1.12.1
+
+- `probe-plugin.sh` finds another plugin in the Claude config folder: `$CLAUDE_CONFIG_DIR` when it is set, else `~/.claude`. Before, a session with the variable set found no install of another plugin, and the step that needed it gave no result and no error (STORY-281).
+
+## 1.12.0
+
+- `scripts/setup_mcp.sh` starts each server at a pinned version, and the versions are in 1 place in the script. The README names each package, its version and its maintainer. A server that you added earlier keeps its old package: the script warns you (issue #559, STORY-145).
+- The Google Analytics step uses the package `analytics-mcp` of Google, started with `uvx`, in place of the deprecated `mcp-server-google-analytics`. The old step set variables that the old package did not read. The step now asks for the Google Cloud project ID, and not for the property ID. The new server has `run_report`; it has no `get_metadata` and no `get_realtime_data`, and the old package also did not have these names.
+- The Slack step is gone, with the deprecated `@modelcontextprotocol/server-slack`. `bash setup_mcp.sh slack` says so and exits 1. `/gtm:marketing:launch` writes a Slack post only when a server named `slack` gives the tool `slack_post_message`. This is a change for a person who adds Slack now. The README says what to do.
+- The script escapes each typed value before it builds the JSON, with shell builtins only, so a `"` in a pasted value cannot add a key. It refuses an empty value and a control character (issue #560).
+- The script asks for HubSpot read scopes only. The README names each scope and who needs it. The Notion step uses `NOTION_TOKEN`. The Notion step asks for Read content only.
+- The README says that `claude mcp add-json` takes its JSON only as an argument, so the machine must be single-user while the script runs, and how to use a `${VAR}` reference in place of a token.
+
+## 1.11.1
+
+- The file `caller-grants.json` and a block in the README name the grants that the session which starts a runner must give: the script, the output folder, the plugin files, the answers file, and the optional web and MCP tools. `tests/unit/test_caller_grants.py` checks the list (STORY-168).
+- The README says that a person's command can write any path in the project, because its grant is `Write`.
+
+## 1.11.0
+
+- No gtm agent starts an agent, calls a skill or runs a shell command. Each agent has a `tools:` line of plain tool names (STORY-146, FEATURE-26). `/gtm:run` now starts each agent itself, in the foreground: the waves, the integrity passes, the schema checks, the floor breach question and the open questions move from `agents/orchestrator.md` to `commands/run.md`. The orchestrator profiles the person, prepares `gtm-context.json`, applies the PMF gate, and ends with `READY: gtm` (or `DONE: gtm` at the PMF stop).
+- `/gtm:run` runs `scripts/plugin_integrator.py` (new option `--out <file>`) and gives the orchestrator the path of its output. It also calls the skills `enterprise-search` and `customer-support` before the dispatch of `knowledge-agent`, and gives the answers as `skill_outputs`.
+- The 3 runner agents become the skills `marketing-launch-runner`, `marketing-brand-runner` and `marketing-funnel-runner`, with the same names. Each skill approves only the calls of its `allowed-tools` and removes the 4 publishing tools. A runner skill runs with the model of the conversation that calls it; the runner agents had `model: sonnet`. The plugin has 10 agents and 33 skills. Update `business-case` to 0.7.1 or later together with this version: an older `business-case` starts the 3 routes with the `Agent` tool, and each one fails with "agent type not found".
+- `/gtm:run` skips a finished agent only on a resume. When an earlier run left a completion flag that is true, the command asks for the run mode: `resume` (go on with the earlier run) or `full` (run each agent again). The new flag `--resume` answers `resume`. A full run sets the flags of the earlier run back to false and starts each agent again. A `rerun` choice runs its agent again although its flag is true.
+- A floor holds until the content agent writes new drafts. On band floor, `truth_tier_validator.py` keeps the scored audit and the sha256 of each draft in `.gtm/audit/<agent>-floor-hold.json`, and sets `completion_flags.<agent>` to false. On a later call, while that flag is not true or no draft has changed, the script writes the kept audit back, gives no new score, and exits 4 with the gap `floor_holds`. A resume after a stopped integrity pass calls the content agent again before the pass. Before, `/gtm:run --resume` after a floor stop could audit the drafts that the first audit had cleaned, and write brand files with score 1.0.
+- A plugin run of a runner skill does not end the turn of the coach. The skill runs in the conversation of the coach, so in a plugin run it writes 1 line with the path of the result file and then does the next step of the command that called it, in the same reply. Only a person's run stops with the path as the final line. Before, the text said to stop when the result file exists, and in 3 of 3 runs of `/business-case:build` the turn ended after the first gtm route. A runner skill also takes the `plugin-run` block as 1 line with the path of a file that holds the block.
+- `/gtm:run` writes `{"status": "answered"}` to `.gtm/open-questions.json` before it runs the agent of the answer again, so a new question of that agent stays in the file. It gives the orchestrator no `plugin_outputs_path` when `plugin_integrator.py` failed.
+- `marketing-agent`, `sales-agent` and `funnel-agent` call no other plugin. Each one keeps its own path and names the optional plugin in its output. The sales comp gate agent writes `.gtm/sales-comp-gate-input.json` and ends with `INPUT: ...`; the skill `sales-comp-gate-review` runs the emitter.
+- New test: `tests/unit/test_agent_grants.py`. ADR-001, ADR-002, ADR-003 and ADR-005 record the change.
+
+## 1.10.3
+
+- The plugin finder does not take a plugin from the `.claude/plugins/` folder of the project (STORY-202).
+
+## 1.10.2
+
+- On band floor, the orchestrator does step 3 of the integrity pass (phase `write` of `integrity-agent`) before it stops, so the run writes `.gtm/audit/<agent>-integrity-BREACH.json` and the `error_log.<agent>_integrity` object. Before, in 1 of 3 floor runs, it stopped after the script and wrote `error_log` itself as a string (STORY-194).
+- New test: `test_floor_breach_order.py`.
+
+## 1.10.1
+
+- `knowledge-agent`, `brand-agent` and `codebase-scanner` have the Edit tool, as the orchestrator tells them. Before, each of 6 verifier runs of `/gtm:run` got "No such tool available: Edit" from `knowledge-agent`, and 4 of them saved nothing and stopped in Wave 0 (STORY-210). Each of the 6 agents that set a completion flag now has Edit.
+- Each of the 3 agents names its keys of `gtm-context.json` at its write step and changes only those keys with the Edit tool.
+- `knowledge-agent` (new step 9) and `codebase-scanner` (new step 13) write `completion_log.<key>` and set `completion_flags.<key>`. Before, they set no flag, so Wave 0 could not see that they ran. A knowledge run that ends with `OPEN:` does not do step 9, so a resume dispatches it again.
+- New test file: `test_context_writers.py` (4 tests).
+
+## 1.10.0
+
+- gtm reads the knowledge graphs of `jtbd-market-discovery` and `competitive-intelligence`, not their old output files (STORY-92). New `scripts/brain_read.py` runs the save code of each writer (`jtbd_graph.py`, `ci_graph.py`) as a subprocess and writes the pages to `.gtm/upstream/<graph>/`. It finds the writer with its own copy of `scripts/probe-plugin.sh`.
+- `plugin_integrator.py --root` prints the keys `jtbd` and `competitive_intelligence` from the graphs. A graph that gives no input writes 1 line on stderr (`NO-GRAPH:` or `GRAPH-READ-FAILED:`), and its key is absent. The orchestrator writes `plugin_inputs` again at each step 3. The script also writes the lines to `.gtm-graph-notes.txt` in the project folder (an empty file when there is none, written on each read), and `/gtm:run` shows each line of that file, because the reply of the orchestrator can shorten them.
+- `PLUGIN_PATTERNS` keeps only `value_ip` and `pricing: ["*right-price*"]`. The `customer_support` pattern for churn files now starts at the file name (`churn*`), so a file of another plugin with churn in its name gives no key. No old output file gives a key.
+- The marketing, brand and sales agents read the graph pages. The research agent runs its competitor step when the project has no competitive-intelligence graph. The integrity agent attributes a page with the link `<graph>:/<page>`.
+- The cause in a note line is the last line of the stderr of the save code (a Python traceback ends with the error). A `NO-GRAPH:` line has the fix text only when the graph or its folder is absent, not when the registry cannot be read.
+- The script writes each file under `.gtm/upstream/` as a new file that replaces the target, so a link at a file never changes the file it points to. When `.gtm` or `.gtm/upstream` is a link or is not a folder inside the project, the script writes nothing there and gives 1 `GRAPH-READ-FAILED:` line for each graph. The lines still go to `.gtm-graph-notes.txt`, so `/gtm:run` shows the refusal.
+- Set `GTM_GRAPH_PYTHON` to choose the Python that runs the save code. Else `uv run --quiet`, else `python3`.
+- ADR-001 and ADR-002 record the change. New tests: `test_brain_read.py`, `test_graph_inputs.py`, `test_graph_reader_text.py`, `test_no_old_output.py`. The job `gtm` of `ci.yml` installs the dev packages of the two writer plugins.
+
 ## 1.9.1
 
 - An audit with 0 claims has no integrity score. `scripts/truth_tier_validator.py` exits 3 with the gap `no_claims` and writes nothing, and the orchestrator stops the run with no file in `gtm-output/` (STORY-187). Before, 0 claims gave the score 1.00 and the band `pass`, so a run that checked nothing wrote its output as checked.

@@ -11,15 +11,29 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import ghmodel, ghplan, ghsnapshot
+from . import DataError, ghmodel, ghplan, ghsnapshot
 from .ids import resolve
-from .new_page import create
+from .lock import write_lock
+from .new_page import create_locked
 from .page import load_page, write_page
 from .regen import collect
-from .statecmd import change as change_state, stored_state
+from .statecmd import apply_change as change_state, stored_state
+from .textsafe import escape_controls, fold_single_line
 from .tree import bundle_dir
 
 PULLED = " (pulled from GitHub)"
+APP_SUFFIX = "[bot]"
+
+
+def pull_actor(login: str) -> str:
+    """The actor of a pulled change. A GitHub App is an agent, not a person
+    (DECISION-04: an agent never writes a `human:` actor), and its login
+    ends with `[bot]`, which no actor holds. The actor is the slug with
+    `-bot`: `example-app[bot]` gives `agent:example-app-bot`. A person has
+    the `human:` actor, as before."""
+    if login.endswith(APP_SUFFIX):
+        return f"agent:{login[:-len(APP_SUFFIX)]}-bot"
+    return f"human:{login}"
 
 
 @dataclass
@@ -32,13 +46,17 @@ class Report:
 
 
 def live_payload(root: Path, snapshot: dict, issue: dict, page_id: str,
-                 frontmatter: dict | None = None) -> dict:
+                 frontmatter: dict | None = None,
+                 mode: str | None = None) -> dict:
     """The nine values, read from GitHub, in the same form the push uses.
 
-    `frontmatter` is the page, when the caller already holds it."""
+    `frontmatter` is the page, and `mode` is the type mode, when the caller
+    already holds them."""
     if frontmatter is None:
         frontmatter, _body = ghplan.work_items(root)[page_id]
-    label = ghplan.type_label(frontmatter, snapshot)
+    if mode is None:
+        mode = ghplan.type_mode(collect(root), snapshot)
+    label = ghplan.type_label(frontmatter, mode)
     item = issue.get("project_item") or {}
     return {
         "title": issue.get("title", ""),
@@ -59,11 +77,23 @@ def live_hash(root: Path, snapshot: dict, issue: dict, page_id: str) -> str:
 
 def pull(root: Path, snapshot: dict, login: str, adopt: bool = False,
          now: datetime | None = None) -> Report:
+    """Take the lock, then pull (`_pull`). The snapshot comes from the caller,
+    so the pull makes no network call while it holds the lock (STORY-441)."""
+    with write_lock(root):
+        return _pull(root, snapshot, login, adopt, now)
+
+
+def _pull(root: Path, snapshot: dict, login: str, adopt: bool = False,
+          now: datetime | None = None) -> Report:
+    """`pull` with the lock held by the caller. The state change calls
+    `apply_change` and the adopt calls `create_locked`, because write_lock is
+    not re-entrant."""
     now = now or datetime.now(timezone.utc)
     report = Report()
     # One walk of the tree for the whole pull. The readers below take the
     # page they need from it, so no page is parsed again for each item.
     tree = collect(root)
+    mode = ghplan.type_mode(tree, snapshot)
     pages = ghplan.work_items(root, tree)
     known_numbers = ghplan.numbers_of(pages)
     issues = ghsnapshot.issues_by_page(snapshot, known_numbers)
@@ -77,11 +107,13 @@ def pull(root: Path, snapshot: dict, login: str, adopt: bool = False,
         if not stored:
             if ghplan.is_bound(stored, issue):
                 report.bound.append(
-                    f"{page_id}: issue #{issue['number']} holds the title and "
+                    f"{escape_controls(page_id)}: issue "
+                    f"#{escape_controls(issue['number'])} holds the title and "
                     f"body that a person wrote, and the page has no "
                     f"pushed_hash. The sync sends no title or body to it. "
                     f"Send the bundle text with `github apply --keep "
-                    f"{page_id}`, or leave the issue as it is.")
+                    f"{escape_controls(page_id)}`, or leave the issue as it "
+                    f"is.")
             continue
         # The two-direction fields come first. A page that was pushed
         # correctly has a hash that matches, and the difference block below
@@ -98,21 +130,23 @@ def pull(root: Path, snapshot: dict, login: str, adopt: bool = False,
             agreed.add("owner")
         _store_synced(page, agreed)
         try:
-            mine = ghplan.stored_payload(page_id, frontmatter, body, snapshot,
+            mine = ghplan.stored_payload(page_id, frontmatter, body, mode,
                                          refs, criteria)
         except ghmodel.Unresolved:
             continue
-        live = live_payload(root, snapshot, issue, page_id, frontmatter)
+        live = live_payload(root, snapshot, issue, page_id, frontmatter, mode)
         if ghmodel.push_hash(live) == stored:
             continue
         # The payload is the key set: a value added to it is named here
         # with no second list to keep in step.
         names = sorted(key for key in mine if live[key] != mine[key])
         report.differences.append(
-            f"{page_id}: a person changed {', '.join(names)} in issue "
-            f"#{issue['number']}. Keep the bundle value with `github apply "
-            f"--keep {page_id}`, or take the GitHub value into the page.")
-    _adopt(root, snapshot, report, adopt, known_numbers)
+            f"{escape_controls(page_id)}: a person changed "
+            f"{', '.join(names)} in issue "
+            f"#{escape_controls(issue['number'])}. Keep the bundle value with "
+            f"`github apply --keep {escape_controls(page_id)}`, or take the "
+            f"GitHub value into the page.")
+    _adopt(root, snapshot, report, adopt, known_numbers, mode)
     return report
 
 
@@ -162,15 +196,43 @@ def _pull_state(root, page_id, frontmatter, issue, login, report, now, tree):
     computed = stored_state(root, frontmatter, live, tree)
     if computed != live:
         report.conflicts.append(
-            f"{page_id}: GitHub is {live} and the bundle stays {page_state}, "
+            f"{escape_controls(page_id)}: GitHub is {live} and the bundle "
+            f"stays {escape_controls(page_state)}, "
             f"because the blockers give {computed}. Close the blockers, or "
             f"change them, and run the sync again.")
         return False
-    change_state(root, page_id, live, f"human:{who or login}", now=now,
-                 tree=tree)
+    actor = pull_actor(who or login)
+    # The change is already made in GitHub. For an agent, the issue is the
+    # approval that the state command asks for (DECISION-04, D-037). A cancel
+    # and a reopen need a hitl card or a D-id: the pull has none, so it names
+    # the way out and writes nothing.
+    approved_by = None if actor.startswith("human:") else f"#{issue['number']}"
+    try:
+        change_state(root, page_id, live, actor, now=now, tree=tree,
+                     approved_by=approved_by)
+    except DataError as refusal:
+        if approved_by is None:
+            raise
+        # `refusal` is the text of the state command. It holds the actor, a
+        # value that a snapshot file gave, so it is escaped here as well.
+        line = (f"{escape_controls(page_id)}: {escape_controls(actor)} moved "
+                f"issue #{escape_controls(issue['number'])} to "
+                f"{live}, and the bundle stays {escape_controls(page_state)}. "
+                f"{escape_controls(refusal)}.")
+        # Only a cancel or a reopen is a refusal that a card or a D-id fixes.
+        # Another refusal (for example, no spec for backlog to ready) stays
+        # with no command, because an approval does not change it.
+        if "hitl card link" in str(refusal):
+            line += (f" Make the move with `prd.py state "
+                     f"{escape_controls(page_id)} {live} "
+                     f"--actor {escape_controls(actor)} --approved-by "
+                     f"<card or D-id>`.")
+        report.conflicts.append(line)
+        return False
     if not who:
         _mark_pulled(root, page_id)
-    report.applied.append(f"{page_id}: state {page_state} -> {live}")
+    report.applied.append(f"{escape_controls(page_id)}: state "
+                          f"{escape_controls(page_state)} -> {live}")
     return True
 
 
@@ -207,7 +269,9 @@ def _pull_owner(page, page_id, issue, report):
         return False
     frontmatter["owner"] = live
     write_page(page)
-    report.applied.append(f"{page_id}: owner {owner or '-'} -> {live}")
+    report.applied.append(f"{escape_controls(page_id)}: owner "
+                          f"{escape_controls(owner) if owner else '-'} -> "
+                          f"{escape_controls(live)}")
     return True
 
 
@@ -232,7 +296,7 @@ def _store_synced(page, agreed):
     write_page(page)
 
 
-def _adopt(root, snapshot, report, adopt, stored):
+def _adopt(root, snapshot, report, adopt, stored, mode):
     """An issue in the Project with no page. The spec pulls it in only after
     the user agrees, so the default reports it and writes nothing, and
     --adopt is the gate. [inferred P3-6]
@@ -253,13 +317,19 @@ def _adopt(root, snapshot, report, adopt, stored):
         type_name = ghmodel.page_type_of_issue(issue)
         if not adopt:
             report.unknown.append(
-                f"#{issue['number']} {issue.get('title', '')} has no page. "
+                f"#{escape_controls(issue['number'])} "
+                f"{escape_controls(issue.get('title', ''))} has no page. "
                 f"Run `github pull --adopt` to make a {type_name} page in "
                 f"backlog.")
             continue
-        path = create(root, type_name, issue.get("title", ""),
-                      (issue.get("body") or "").strip().split("\n")[0][:200],
-                      status="draft", body=issue.get("body") or "")
+        # GitHub text is not ours to refuse: a body from the web UI ends each
+        # line with CR LF, and a title can hold a tab. Fold both to one line.
+        path = create_locked(
+            root, type_name,
+            fold_single_line(issue.get("title", "")),
+            fold_single_line(
+                (issue.get("body") or "").strip().split("\n")[0])[:200],
+            status="draft", body=issue.get("body") or "")
         page = load_page(path)
         page.frontmatter["github"] = {
             "number": issue["number"], "node_id": issue["node_id"],
@@ -269,11 +339,13 @@ def _adopt(root, snapshot, report, adopt, stored):
         # bound page, and a person's edit after the adopt gives a difference.
         # The next apply sends the bundle text, which keeps the issue body.
         page.frontmatter["github"]["pushed_hash"] = ghmodel.push_hash(
-            live_payload(root, snapshot, issue, path.stem, page.frontmatter))
+            live_payload(root, snapshot, issue, path.stem, page.frontmatter,
+                         mode))
         write_page(page)
         known.add(issue["number"])
         report.applied.append(
-            f"{path.stem}: adopted issue #{issue['number']} in backlog")
+            f"{escape_controls(path.stem)}: adopted issue "
+            f"#{escape_controls(issue['number'])} in backlog")
 
 
 def render(report: Report, fmt: str = "text") -> str:

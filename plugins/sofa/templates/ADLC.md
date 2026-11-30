@@ -1,6 +1,6 @@
 # ADLC — Agent Development Life Cycle
 
-<!-- sofa-template-version: 10 -->
+<!-- sofa-template-version: 15 -->
 
 This file defines the agent team for this repository.
 The `sofa:start` skill reads this file to start the team.
@@ -9,16 +9,20 @@ The retro session is the only owner of this file, of `docs/adlc/roles/` and of `
 
 ## 1. Setup values
 
-The `sofa:setup` skill fills these values. They are the same on each machine that starts the team.
+The `sofa:setup` skill fills these values.
 
 | Key | Value |
 |---|---|
 | Repository | `<owner>/<repo>` |
-| Board tool | `<GitHub Projects \| Linear \| Jira \| none>` |
+| Factory | `<app slug>` |
+| Roadmap backend | plan |
+| Plan workspace | .claude/plan/local.json |
+| Board tool | GitHub Projects |
+| Board publisher | `<the GitHub account of the factory>` |
 | Team prefix | `<prefix>` (session names are `<prefix>-<role>[-n]`) |
 | Orchestrator name | `<prefix>-orchestrator` |
 | Risk appetite | `<mvp \| early customers \| established>` (section 4, "Decision tables") |
-| Product docs | `docs/product/prd`, `docs/product/roadmap` |
+| Product docs | `docs/product/prd` (requirements; Plan holds the roadmap) |
 | System design | `docs/product/system-design`, or `none` |
 | ADR folder | `docs/adr`. The list of ADRs and their status is in `docs/adr/README.md` |
 | Domain model | `docs/domain`, or `none` (the `ddd` brain) |
@@ -31,21 +35,33 @@ The `sofa:setup` skill fills these values. They are the same on each machine tha
 | Reference program | `<a program whose behavior is a source for inferred rows, with its pinned version, or none>` |
 | Slack | `<channel name, or none>` (the token is in the environment, never in this file, because this file is in the repository) |
 
+A repository has 1 factory on 1 machine. The `Factory` row names it: the slug of the GitHub App of the factory, or `none` for a team with no App. The readiness item `factory-machine` stops a start on a machine whose App slug is not this value, because a second team would take the same items. Other people work with the factory through PRs, issues and requests (Slack or `/sofa:request`).
+
+### Plan workspace
+
+Follow `<skill folder>/references/planning.md` for the selected backend and each Plan operation. The Plan profile and its store are in the main checkout of the factory machine, never in a worktree. Run Plan through `<skill folder>/scripts/sofa-plan --repo <main folder> <Plan command args>`, because the wrapper resolves the installed Plan and binds the absolute profile. A Plan claim tells the sessions of the team which station holds an item. A claim of another station blocks the affected work: do not take it over, and run no raw `bd` command.
+
+Keep the GitHub Project and its bindings. Publication is optional: `/sofa:setup` verifies the target and records local approval as `references/publication.md` specifies. The board rows alone do not enable writes. Only the tracker writes the board, as the factory App: it previews, then it applies that preview after a `SYNC` of the orchestrator. Disabled or failed publication does not stop local Plan work.
+
+This template prefers Plan for a new factory. An existing factory with no backend row stays legacy Product; explicit `product` also selects legacy Product. A template update does not import or activate Plan, because the conversion is a separate change that the user approves (`references/planning.md`, "Conversion of a legacy Product factory"). After a conversion, the Product roadmap files are historical input, not a second live plan.
+
+Plan pushes a backup of its data to `origin` after each content write, and the `/sofa:stop` command pushes it at each stop of the team (`references/planning.md`, "Backup and restore"). The backup ref `refs/dolt/data` is the only ref that the team writes outside its branches. No session makes a forced push or a rebase of `main` or of a PR branch.
+
 Tools per role. `built-in` means the role uses only the skills of its row.
 
 | Tool of | Tool |
 |---|---|
-| tracker | `<gh \| jira \| linear \| files>` |
+| tracker | gh |
 | security | `<built-in \| semgrep \| snyk \| ...>` |
 | code-quality | `<built-in \| sonarqube \| ...>` |
 | monitoring | `<built-in \| datadog \| grafana \| sentry \| ...>` |
 | feedback | `<none \| slack channel \| issues label \| form>` |
 | ux-quality | `<none \| sentry \| posthog>` |
 
-Machine values are not in this file, because they are different on each machine. The `sofa:start` skill finds them when it starts the team, and each start prompt gives them (section 8):
-- Main folder: the absolute path of the main checkout on this machine.
-- Skill folder: the absolute path of the installed `sofa` plugin on this machine.
-- GitHub account: the active `gh` account on this machine. Sessions commit, push and open PRs as this account.
+Machine values are not in this file, because they are paths and accounts of the factory machine. The `sofa:start` skill finds them when it starts the team, and each start prompt gives them (section 8):
+- Main folder: the absolute path of the main checkout.
+- Skill folder: the absolute path of the installed `sofa` plugin.
+- GitHub account: the account that the team acts as on GitHub. With a team App (`sofa-github check` exits 0), it is `<slug>[bot]`. Without an App, it is the active `gh` account. Sessions commit, push and open PRs as this account.
 
 Repository rules:
 - `<rules for this repository only: secrets folders, data that must not leave the repo, who approves destructive actions, which source wins when sources differ>`
@@ -60,15 +76,24 @@ The rules that are the same for all roles are in the `sofa:station` skill, which
     - Its feature is not blocked: each feature in its `blocked_by` list has the state `done` or `released`.
     - No open `ASK` blocks the story.
 
-    If one of these is false, the story stays in `backlog`. A role that changes the state of a story or a feature checks this rule in the same PR.
-    Exception: an `ANSWER` can set the stories of a blocked feature to `ready` (for example, "start now"). The `blocked_by` list stays. The `Plan` line in `log.md` names the `ANSWER`.
-    When a feature gets the state `done`, the same PR sets to `ready` each story that waited only for this feature and has a merged spec.
-2. States of a story: `backlog` → `ready` → `in progress` → `done` → `released`. `monitoring` sets `released` (section 4, "Release flow"). A feature is `released` when each of its stories is.
+    For Plan, attach the spec only after its merge, then request promotion with the real actor and actual `--approved-by` evidence. Plan returns `ready` or `blocked` from its blocker rules; report that state. A missing spec, proof, approval, or open decision keeps unpromoted work in `backlog`. Do not override blockers with a Product helper or a raw-store write. A blocker that closes needs a fresh Plan read and a supported transition, not a Markdown state change.
+    For legacy Product, if a condition is false, the story stays in `backlog`. A role checks the rule in the same PR as its state change. An `ANSWER` can allow stories of a blocked feature to become `ready`; keep `blocked_by` and name the `ANSWER` in `log.md`. When a feature becomes `done`, the same PR promotes stories that waited only for it and have a merged spec.
+2. Work states use the selected backend. Plan supports `backlog`, `ready`, `claimed`, `in_progress`, `in_review`, `blocked`, `done`, `released`, and `cancelled`; Sofa projections map these as the planning contract states. Legacy Product uses its page states. Only monitoring requests `released` (section 4, "Release flow"). A parent needs its own approved transition after its children close.
 3. Each role writes only the files of its row in section 3, "Who writes which file".
+4. Mention the human team. Each card, issue, PR comment and Slack message that the team posts for a human mentions a person of the human team, because a post with no mention notifies nobody. Mention the person that the `owner:` line of the card names. With no `owner:` line, mention each person whose page has the tag `escalates-to:none`. `sofa-people list --json` gives the tags of each person page of the `knowledge` brain. In Slack write `<@slack-id>` with the `slack-id:` tag of the page, on GitHub `@<login>` with its `github:` tag. Mention another person only when a human of the team asks for it for that message. If no page gives a person to mention, send `BLOCKED · team` to the orchestrator and post no mention. The PR post of rule 6 mentions nobody.
+5. The App identity for git and gh. This rule applies when the GitHub account of the machine values is a team App account (`<slug>[bot]`, the login that `sofa-github check` prints). That account is the bot. A team with no App acts as the `gh` account of the person, and this rule does not apply to it.
+    - No session injects the App git identity for 1 command. These forms are forbidden: `source <file> && <command>`, `git -c ...`, a `GIT_CONFIG_*`, `GIT_AUTHOR_*` or `GIT_COMMITTER_*` prefix on a command, and a full path to the real `gh`. Never write the identity with `git config`. Only the start of the session gives the App env (`dispatch.sh`, section 8).
+    - Before each `git push`, check your own env. If `[ "$SOFA_GITHUB_APP" = 1 ] && echo app-env` prints nothing, the check fails. Else all 3 of these must be true:
+        - (a) The credential helper. Run these as separate commands, because the worktree guard of Claude Code refuses a `$(...)` form that holds `git`: `GIT_TRACE=1 git ls-remote origin HEAD > <tmp>/trace.txt 2>&1`, then `grep 'run_command:.*credential' <tmp>/trace.txt > <tmp>/cred.txt`, then `grep -c . <tmp>/cred.txt` and `grep -vc 'scripts/sofa-github' <tmp>/cred.txt`. The check passes only when the first count is 1 or more and the second count is 0. Do not grep for the literal text `sofa-github credential`: the trace has a quote after the path, so that text matches no line.
+        - (b) `git var GIT_AUTHOR_IDENT` names the bot.
+        - (c) `git var GIT_COMMITTER_IDENT` names the bot.
+    - Each `gh` write (a PR, a comment, an issue, a label, a merge, a body edit): run it as `<skill folder>/scripts/sofa-github gh <args>`. It needs no check, because it always sets the App token and stops when it has no token. Run a plain `gh` write only when the 2 commands of station skill step 3b pass under the same `PATH` as the write: `command -v gh` prints `<skill folder>/scripts/github-shim/gh`, and `gh api installation/repositories --jq .total_count` exits 0 and prints a number. `gh api user` is not an identity check: through the shim, `sofa-github` changes `user` to `users/<bot>`, so it prints the bot each time. `git var GIT_AUTHOR_IDENT` does not prove the `gh` identity either: a plain `gh` can use the login of the person while git uses the App.
+    - If a check fails, do not push and do not write. Send `BLOCKED · team` with the output of the check, `command -v gh` and the first 3 `PATH` entries. The orchestrator starts the session again fresh with `dispatch.sh`, not with `--resume` (section 8, "Exception, a fresh restart"), because `dispatch.sh --resume` gives the session no new `--settings`, and only a fresh start gives it the App env.
+6. PR post to Slack. With Slack (section 1), hitl posts each product PR 1 time in the channel, as a courtesy for the human team: a title message, and the details in its thread. The details are the roadmap item, the author role, what the PR does, and the `Attention:` value (1 to 5) and the `Focus:` lines that the reviewer writes in its first `VERDICT` comment. A product PR is the direct result of the work of the team: its Proofs `process` line names a roadmap item, and it is not internal work of the team (a change of only `docs/adlc.md` or `docs/adlc/`, a change of only a brain that learns a merged PR (for example a `knowledge` or a ddd learn), a roadmap or board sync, or a chores PR). A PRD or ADR PR for a roadmap item stays a product PR. A product PR is not the `product` line of the Proofs block. A PR with no roadmap item gets no post. The post asks nothing: it mentions nobody (the exception to rule 4), nobody waits for a reply, and a reply is not a verdict or an approval. The attention value does not change the merge gate. The orchestrator starts each post (`references/roles/orchestrator.md`, "PR post to Slack"), and only when this rule is in `docs/adlc.md`.
 
 ## 3. Roles
 
-Tier: `always` sessions start with the team. `on demand` sessions start at the first trigger of the role. Each session stays live after its start: the orchestrator does not stop a free session, and it resumes a session that Claude Code stopped (orchestrator role file, "Stopped sessions"). `cron` is a system cron job, not a session.
+Tier: `always` sessions start with the team. `on demand` sessions start at the first trigger of the role. Each session stays live after its start: the orchestrator does not stop a free session. It gives a session that Claude Code stopped a fresh restart (orchestrator role file, "Stopped sessions"). `cron` is a system cron job, not a session.
 
 | Role | Tier | Model | Effort | Compact at | Output style | Count | Starts when | Skills | Input | Output |
 |---|---|---|---|---|---|---|---|---|---|---|
@@ -77,17 +102,17 @@ Tier: `always` sessions start with the team. `on demand` sessions start at the f
 | requests | `always` | `claude-sonnet-5-5` | `medium` | `300k` | `Explanatory` | 1 | Always running | station, loop, knowledge:ask, slack:* | A request from a human | `TASK` to the orchestrator, answers to humans |
 | decision-judge | `on demand` | `claude-opus-5-5` | `high` | `400k` | `Concise` | 1 | A `BLOCKED · decision`, or an `ASK` for hitl | station, knowledge:ask | `BLOCKED · decision` cards | `ANSWER`, or `ASK` to hitl |
 | scribe | `on demand` | `claude-sonnet-5-5` | `medium` | `300k` | `Concise` | 1 | A `learn:`, `validate` or `lower` task | station, knowledge:learn, knowledge:validate | Facts, answers, results | Pages in the `knowledge` brain, veracity updates |
-| tracker | `on demand` | `claude-haiku-5-5` | `medium` | `200k` | `Concise` | 1 | A PR that changes `docs/product` merges, or the orchestrator asks for a claim | station, product:roadmap-sync | Merged roadmap, or claim request | Board that matches `main`, and claims |
-| plan-auditor | `on demand` | `claude-sonnet-5-5` | `high` | `300k` | `Concise` | 1 | Each merge on `main`, and every 30 minutes | station, loop, product:plan, wrapup | Merges, state store | PR with roadmap fixes and story metrics |
-| merger | `on demand` | `claude-haiku-5-5` | `medium` | `200k` | `Concise` | 1 | All reviews of a PR are in | station, rebase | PR number and verdicts | Merged PR, or `BLOCKED` |
-| monitoring | `on demand` | `claude-sonnet-5-5` | `medium` | `300k` | `Concise` | 1 | An environment with logs or metrics exists, or a feature is `done` | station, loop | Logs, metrics, traces, evals | `released` PRs, problem reports |
+| tracker | `on demand` | `claude-haiku-5-5` | `medium` | `200k` | `Concise` | 1 | The orchestrator asks for assignment, claim coordination, or board publication | station, plan:read, plan:assign, plan:publish | Plan item, actual working station, existing Project | Responsibility, claim report, board publication |
+| plan-auditor | `on demand` | `claude-sonnet-5-5` | `high` | `300k` | `Concise` | 1 | Each merge on `main`, and every 30 minutes | station, loop, plan:read, plan:status, wrapup | Merges, selected Plan, state store | Checked Plan corrections, Sofa projections and metrics |
+| merger | `on demand` | `claude-sonnet-5-5` | `medium` | `300k` | `Concise` | 1 | All reviews of a PR are in | station | PR number and verdicts | Merged PR, or `BLOCKED` |
+| monitoring | `on demand` | `claude-sonnet-5-5` | `medium` | `300k` | `Concise` | 1 | An environment with logs or metrics exists, or a feature is `done` | station, loop, plan:read, plan:status | Logs, metrics, traces, evals | Checked `released` states, problem reports |
 | scheduler | `cron` | `claude-haiku-5-5` | `low` | — | — | — | Every 5 minutes (system cron) | bg-watch | Session states | Restarted sessions |
 | retro | `on demand` | `claude-opus-5-5` | `medium` | `400k` | `Concise` | 1 | The user changes or adds a role | station, wrapup | `RETRO` signal | Updated `docs/adlc.md` on `main` |
-| planner | `on demand` | `claude-opus-5-5` | `medium` | `400k` | `Concise` | 1 | Scope change, gap in PRD or roadmap, new request, milestone done | station, product:plan, product:review, product:explore, wrapup | Gap, change or request | PR that updates PRD or roadmap |
+| planner | `on demand` | `claude-opus-5-5` | `medium` | `400k` | `Concise` | 1 | Scope change, gap in PRD or roadmap, new request, milestone done | station, plan:generate, plan:develop, plan:read, product:review, product:explore, wrapup | Gap, change or request | Checked Plan items, or PR that updates PRD |
 | architect | `on demand` | `claude-opus-5-5` | `high` | `400k` | `Concise` | 1 | On request, or when a reviewer reports an ADR finding | station, architecture:*, wrapup | Design question or ADR finding | Answer, ADR verdict, or PR with new or changed ADR |
 | designer | `on demand` | `claude-opus-5-5` | `high` | `400k` | `Concise` | 1 | A system design question, a new module, or a PR that adds or removes a folder | station, system-design:*, wrapup | Design question, folder change | PR with system design, `CLAUDE.md` routers, `.claude/rules` |
 | business-domain | `on demand` | `claude-opus-5-5` | `high` | `400k` | `Concise` | 1 | A domain question, or a spec PR is open | station, business-domain:*, wrapup | Domain question, spec PR | Answer, domain review, PR with domain pages |
-| specifier | `on demand` | `claude-opus-5-5` | `xhigh` | `400k` | `Concise` | 1–2 | The orchestrator assigns a feature | station, product:specifying-stories, wrapup | Feature id | PR with the spec in the feature folder |
+| specifier | `on demand` | `claude-opus-5-5` | `xhigh` | `400k` | `Concise` | 1–2 | The orchestrator assigns a feature | station, plan:read, plan:status, wrapup | Feature id | Spec PR, then checked post-merge attachment and promotion |
 | implementer | `on demand` | `claude-sonnet-5-5` | `high` | `300k` | `Concise` | 1–4 | The orchestrator assigns a merged spec | station, relay (non-interactive), wrapup | Spec on `main` | PR, then `wrapup` after the merge |
 | reviewer | `on demand` | `claude-opus-5-5` | `high` | `400k` | `Concise` | 1–4 | A PR is open | station, code-review:reviewing-prs, architecture:reviewing-adr-adherence | PR number | Approve or request changes |
 | verifier | `on demand` | `claude-opus-5-5` | `high` | `400k` | `Concise` | 1–4 | An implementer opens a code PR | station, verify, playwright | PR number and spec | Approve or request changes, the `product` proof line, and test scenarios |
@@ -118,10 +143,13 @@ The work of each role is in `<skill folder>/references/roles/<role>.md` and, if 
 
 | File or brain | Writer |
 |---|---|
-| PRD, roadmap stories and features | planner |
-| Specs | specifier |
-| Story and feature metrics (`docs/adlc/metrics/` until the `product` plugin takes them), missing roadmap stories | plan-auditor |
-| Board | tracker |
+| PRD, planned roadmap stories and features | planner |
+| Specs, post-merge Plan spec attachment and approved promotion | specifier |
+| Roadmap completion reconciliation, Sofa roadmap projections, and metrics (`docs/adlc/metrics/` reports) | plan-auditor |
+| Plan responsibility and claim coordination | tracker |
+| GitHub Project publication from Plan; board from `main` for legacy Product | tracker, as the board publisher of section 1 |
+| Plan claims and heartbeats | the actual working station |
+| Roadmap release state | monitoring |
 | `adr` brain (`docs/adr`) | architect |
 | `system-design` brain, nested `CLAUDE.md` routers, `.claude/rules` | designer |
 | `ddd` brain | business-domain |
@@ -135,24 +163,27 @@ The work of each role is in `<skill folder>/references/roles/<role>.md` and, if 
 
 ### Feature flow
 
+This flow uses the Plan store of the factory and the retained GitHub Project. Legacy Product keeps its roadmap-file and board-sync instructions in the role files.
+
 ```
-roadmap (main)
-  → orchestrator picks next ready feature
-  → tracker claims it on the board (if another team claimed it, the orchestrator picks the next one)
+Plan store of the factory
+  → orchestrator reads readiness and order from Plan
+  → tracker assigns responsibility; the actual working station claims eligible work as itself
+  → a claim of another station blocks the work
   → specifier: spec PR (business-domain reviews the domain language) → merge
        a spec with an unknown → specifier asks researcher for existing proofs
        no proof exists → orchestrator coordinates a proof of concept (research or a prototype in docs/proofs/)
        architect, designer or researcher learn the result into their brain
-  → stories get the state ready (rule 1)
-  → orchestrator at once assigns the spec to a free implementer (or starts one)
+  → specifier attaches the merged spec through Plan, then requests approved promotion (rule 1)
+  → orchestrator assigns a ready Story to a free implementer (or starts one); that station takes its own claim
   → implementer: code PR with the Proofs block → REVIEW
   → reviewer (code, Proofs block, autonomous decisions), verifier (functions, product line), security and code-quality, at the same time
        request changes → implementer fixes → the same roles again (max 3 rounds)
        after 3 rounds  → decision-judge → hitl ASK
-  → merger: rebase if needed, squash merge → author runs `wrapup`
+  → merger: squash merge, also when the PR is behind main (no rebase by the merger; a conflict goes back to the author) → author runs `wrapup`
   → tester: e2e tests from the verifier scenarios → test PR → reviewer → merger
-  → plan-auditor: story done, metrics in the state store
-  → orchestrator: send SYNC to tracker if roadmap changed
+  → plan-auditor: approved Plan completion after code and required tests merge; Sofa projections and metrics
+  → Plan check → SYNC to the tracker, which publishes to the GitHub Project
 ```
 
 ### Release flow
@@ -161,7 +192,7 @@ roadmap (main)
 feature done on main
   → operator deploys (or CI deploys), reports the environment and the time
   → monitoring watches the feature for the healthy window
-       healthy → PR that sets the stories and the feature to released → plan-auditor writes the metrics in the frontmatter
+       healthy → monitoring requests approved Plan status released for stories and feature → Plan check → plan-auditor writes Sofa projections and metrics
        not healthy → troubleshooter → root cause → TASK to the orchestrator (implementer or operator)
        no metric to watch → 1 ASK to hitl
   → feedback and ux-quality propose a proof-of-intent score and improvements → hitl confirms → planner writes stories
@@ -229,7 +260,7 @@ A question with `priority: blocks later` at level `direction` is always `Ask`.
 - Domain question → business-domain.
 - ADR finding from a reviewer → architect → decision flow (section 4, "ADR finding flow").
 - Rule question from the specifier → decision flow. A `revisit:` → planner or architect (section 4, "Ask the Rule").
-- Gap in PRD or roadmap, or a new request → planner → PR → tracker `SYNC`.
+- Gap in PRD or roadmap, or a new request → planner → checked Plan result, or PR for PRD files → tracker updates the Project from Plan. Legacy Product uses roadmap files for its tracker `SYNC`.
 - Manual step → chores.
 - Study, bench, spike, measurement, or a search for existing proofs → researcher.
 - Problem in an environment → troubleshooter.
@@ -273,7 +304,7 @@ The specifier asks for the rule, not for the value. A spec meets these condition
 6. The body of the spec PR lists the inferred rows with their sources, the stories that need no build, and the spec groups.
 7. The owner of the page decides a change to an accepted ADR or a PRD decision that no card named. Send a `BLOCKED · decision` with the line `revisit: <page>`, the row, and the change that you recommend. A `revisit:` of an ADR goes to the architect; a `revisit:` of a PRD decision goes to the planner.
 
-The ADR of a rule: `product:specifying-stories` writes 1 ADR with `status: proposed` for each rule row that binds code outside the stories of the feature, and no ADR for a derived row. The `ANSWER` of the rule card is the card that accepts that ADR (see the architect).
+The ADR of a rule: for selected Plan, send the architect the rule and its `ANSWER` when it binds code outside the feature. The architect owns the ADR; no Plan specification helper writes it. For legacy Product, `product:specifying-stories` writes 1 ADR with `status: proposed` for each such rule row, and none for a derived row. The rule card's `ANSWER` is the acceptance evidence (see the architect).
 
 ## 5. Message format
 
@@ -294,11 +325,11 @@ Types:
 | `ANSWER` | The answer to an `ASK` or to a `BLOCKED · decision`. From decision-judge it has the line `decided by:` |
 | `BLOCKED` | Cannot continue. Give the cause, where the work is, and 1 tag: `user step`, `decision` or `team` |
 | `STATUS` | From the orchestrator: give your state. As a reply: 1 line with what you do now and the next step |
-| `SYNC` | Copy `main` to the board |
+| `SYNC` | The tracker updates the existing Project from Plan; legacy Product copies roadmap files on `main` to the board. |
 | `RETRO` | User wants a team change |
 | `RELOAD` | `docs/adlc.md` or a role file changed. Read them again |
 | `PAUSE` | From the orchestrator: finish the turn, push the branch, send `STATUS`, then idle. With `now`: stop at once |
-| `RESUME` | From the orchestrator: continue the open item from the branch |
+| `RESUME` | From the orchestrator: continue the open item from the branch. The message `RESUME` and the command `/sofa:resume` mean: continue the work of the team or of an open item. They are not `--resume`, which continues the old conversation of a session. |
 
 ## 6. Retro fast path
 
@@ -310,53 +341,56 @@ Types:
 
 ## 7. HITL card
 
-Always use this layout, in this order:
+A card has these parts, in this order:
 
-1. The header: `from <role> → "<title>"`. The title tells the topic of the question in a few plain words.
-2. The related line: `Related: <background in plain words>`. Write it only when there is useful background.
-3. The question, in 1 sentence.
-4. The decides block, for a rule card only (section 4, "Ask the Rule"): the line `This answer decides:` and at most 5 lines below it.
-5. The options list: 1 bullet for each option, with the pros and the cons indented below it.
-6. For a card that `decision-judge` escalated: the line `Judge: <level>, <confidence>, <reversibility>, <visibility>, band <band>` and its recommended option.
+1. The title: the topic of the question in a few plain words.
+2. The question, in 1 sentence.
+3. The context: the line `Related: <background in plain words>`, only when there is useful background. For a rule card only (section 4, "Ask the Rule"), also the line `This answer decides:` and at most 5 lines below it.
+4. The options: 2 or 3 options. Each option has a short bold name, 1 line of description, and 1 or 2 pros and 1 or 2 cons.
 
-Example (markdown source):
+The card has no ID. These lines stay in the `ASK` message and the state store, and hitl keeps them out of the text that a human sees: the question ID, the routing line (the priority, the area, the owner names), the `Judge: <level>, <confidence>, <reversibility>, <visibility>, band <band>` line of `decision-judge`, and each line that tells why the question goes to a human.
+
+In Slack, hitl posts the card as a thread (`<skill folder>/references/roles/hitl.md`, "With Slack"):
+
+1. The top message in the channel: the title in bold, the question, and the mention of the owner. Nothing more.
+2. In the thread: the context, when the card has one.
+3. In the thread: 1 short message for each option. A ✅ reaction of a person of the human team on 1 option message is the answer.
+
+Example of the option messages (markdown source):
 
 ```markdown
-from specifier → "The label for standard input"
+**Only the output code:** print "(standard input)" for a result from standard input, with a unit test now. [recommended]
+- **Pros:** ✅
+  - This work stays small
+  - The standard input code is not written 2 times
+- **Cons:** ❌
+  - Only the later end-to-end test fully proves the label
+```
 
-Related: A search needs a path until the team adds search of standard input.
-
-What do we build now for the "(standard input)" label?
-
-- **Only the output code:** a result can come from a file or from standard input, and standard input prints "(standard input)". A unit test checks it. The end-to-end test comes later. [recommended]
-  - **Pros:** ✅
-    - This work stays small
-    - The standard input code is not written 2 times
-  - **Cons:** ❌
-    - Only the later end-to-end test fully proves the label
-- **The full standard input search now:** read standard input and print the label, with an end-to-end test.
-  - **Pros:** ✅
-    - The label is fully proven now
-  - **Cons:** ❌
-    - This work gets much larger
+```markdown
+**The full standard input search now:** read standard input and print the label, with an end-to-end test.
+- **Pros:** ✅
+  - The label is fully proven now
+- **Cons:** ❌
+  - This work gets much larger
 ```
 
 Rules:
-- Plain words: Write the header, the related line, the question and the options in plain English. Do not use IDs of features, stories, decisions, constraints or criteria. Say what the item does in plain words.
-- Question IDs: Hitl keeps the question ID for itself. It uses the ID in the `ANSWER` message, but not in the card.
-- Options: Start each option with a short bold name and a colon, then the description, with no number in front. Do not use tables, because tables do not show correctly on a mobile screen or in Slack.
-- Recommended option: Put the text `[recommended]` at the end of the option. This is the only place of the recommendation.
-- Pros and cons: Write `**Pros:** ✅` and `**Cons:** ❌`. Give each option 1 or more pros and 1 or more cons, each on its own indented bullet.
-- Emojis: Use only ✅ and ❌, and only on the Pros and Cons lines.
+- Plain words: Write the title, the question, the context and the options in plain English. Do not use IDs of features, stories, decisions, constraints or criteria, also not in the title. Say what the item does in plain words.
+- Question IDs: Hitl keeps the question ID for itself. It uses the ID in the `ANSWER` message and in the store, but not in the card.
+- Options: Start each option with a short bold name and a colon, then 1 line of description, with no number in front. Do not use tables, because tables do not show correctly on a mobile screen or in Slack.
+- Pros and cons: Write `**Pros:** ✅` and `**Cons:** ❌`. Give each option 1 or 2 pros and 1 or 2 cons, each on its own indented bullet.
+- Recommended option: Put the text `[recommended]` at the end of the description line of the option. This is the only place of the recommendation: the card has no `Judge:` line and no other line that recommends an option.
+- Emojis: In the card text, use only ✅ and ❌, and only on the Pros and Cons lines.
 - Number of options: Use 2 or 3 options.
-- `AskUserQuestion`: Use the short bold name of each option as its label. In Slack, the card is the top message of a thread, and the options are the bullets.
+- `AskUserQuestion`: With no Slack, use the short bold name of each option as its label, and the description line as its description.
 
 ## 8. Start commands
 
-The `sofa:start` skill starts the orchestrator. The orchestrator starts each other session with the dispatch script of the plugin, from the main folder of this machine:
+The `sofa:start` skill starts the orchestrator. The orchestrator starts each other session with the dispatch script of the plugin, from the main folder:
 
 ```
-<skill folder>/scripts/dispatch.sh --adlc docs/adlc.md --role <role> [--n <n>] --prompt-file <file> [--resume <session id>]
+<skill folder>/scripts/dispatch.sh --adlc docs/adlc.md --role <role> [--n <n>] --prompt-file <file>
 ```
 
 The script reads the row of the role in section 3 and runs:
@@ -367,9 +401,11 @@ claude --bg -n <prefix>-<role>[-n] --model <model> [--effort <effort>] --autocom
 
 It prints the session id and the name. The orchestrator gives each session a name that no other session of this repository has, live or stopped (`claude agents --json --all`). The first session of a role has no number. The next sessions take the lowest free number, from `-2`.
 
+Exception, a fresh restart: when the orchestrator stops a session and starts a fresh session in its place (not `--resume`), the fresh session takes the store name of the stopped session (its row in `sofa-state session list`), not the next number. This holds for each restart of a session. The restarts are the reload, a change of section 3, the colour, a failed identity check, and a session that Claude Code stopped. The orchestrator runs `dispatch.sh` with the `--n` of that store name (no `--n` for a name with no number), so a fresh `<prefix>-hitl` stays `<prefix>-hitl`, not `<prefix>-hitl-2`. The fresh session writes its new id on the store row of that name with `sofa-state session upsert` (station skill, step 3), so no store row keeps the id of the stopped session. The orchestrator stops the old session before it starts the fresh one, and it does not resume the old id again. Why: the orchestrator finds each session by the id on its store row. Claude Code can change the list name of a session, so the store row gives the name, not the list.
+
 A live session does not change its model, effort, compact value or output style after `RELOAD`. If section 3 changes one of them, restart each session of that role when it has no work. The colour of each role is in `<skill folder>/references/colours.md`, not in this file. The orchestrator restarts a session that does not have the colour of its role (orchestrator role file, "Status check").
 
-If a session stops before its item is done, the `scheduler` (system cron, `bg-watch check`) restarts it and sends it `retry`. If the orchestrator finds a stopped session with an open item that the scheduler did not restart in 15 minutes, it resumes it with the dispatch script and `--resume <session id>` and the prompt `You were resumed. Continue your open item.` If the open item has a worktree in the store, the prompt starts with `You were resumed. Your worktree is <path>: if your current folder is not that folder, enter it with the EnterWorktree tool and its path.` If the resume fails, it starts a new session.
+If a session stops before its item is done, the `scheduler` (system cron, `bg-watch check`) restarts it and sends it `retry`. The orchestrator checks the stopped sessions with an open item. It does a fresh restart of each one that the scheduler did not restart in 15 minutes (the paragraph "Exception, a fresh restart"). It runs the dispatch script with no `--resume` and with the store name of the session. The first message of the start prompt starts with the line `First message: RESUME · orchestrator → <role> · <item>` and the line `You have a fresh start. Continue your open item <item>.` The next lines give the branch, the PR and the worktree of the item when the store has them (orchestrator role file, "A fresh restart"). It does not resume the old id, because a resume can make a copy that runs in another permission mode and has no App env.
 
 Start prompt:
 
@@ -386,4 +422,4 @@ The orchestrator start prompt is in the `sofa:start` skill. It gives the machine
 
 | Date | Change | Why |
 |---|---|---|
-| `<date>` | Created from the sofa template version 9 | Team setup for `<repo>` |
+| `<date>` | Created from the sofa template version 15 | Team setup for `<repo>` |

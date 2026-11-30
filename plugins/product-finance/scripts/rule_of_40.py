@@ -1,22 +1,21 @@
+# /// script
+# requires-python = ">=3.11"
+# dependencies = []
+# ///
 """Rule of 40 Calculator for SaaS Financial Health Analysis.
 
-This module provides comprehensive Rule of 40 calculations including:
-- Classic Rule of 40 (Revenue Growth % + EBITDA Margin % ≥ 40%)
-- Weighted Rule of 40 (1.33 × Growth + 0.67 × EBITDA Margin)
-- Growth vs. profitability analysis
-- Benchmark comparison and recommendations
+This module provides Rule of 40 calculations:
+- Classic Rule of 40 (Revenue Growth % + EBITDA Margin %)
+- Weighted Rule of 40 (1.33 × Growth + 0.67 × EBITDA Margin), a plugin convention, not graded
+- A target of 40, 50 or 60, graded on each margin given
+- The ladder of the score against each bar, and reference lines
 
-Based on Brad Feld's Rule of 40 framework and industry best practices from:
-- Brad Feld (Foundry Group) - Rule of 40 framework
-- Ben Murray (The SaaS CFO) - SaaS financial benchmarks
-- McKinsey & Company - Software company performance analysis
-- Tomasz Tunguz (Theory Ventures) - Growth and profitability balance
+Sources: the verified source ids FELD, VISTA, ICONIQ, BVP-AI, BVP-X and MERITECH. The
+constants table below holds each source's title and date (SOURCES) and every quote.
 
-The Rule of 40 is a key metric for SaaS company health:
-- Score ≥ 40: Excellent (healthy balance of growth and profitability)
-- Score 30-40: Good (solid performance)
-- Score 20-30: Warning (needs attention)
-- Score < 20: Critical (significant issues)
+The target rule: each margin given is scored as growth + margin against the target
+(40 by default, or 50 or 60 as chosen). A score equal to the target meets it. A product
+with 12 or fewer months of revenue is not graded.
 
 Author: Luis F. Amadeo (Chief Agentic Officer)
 License: MIT
@@ -25,95 +24,291 @@ License: MIT
 import json
 import sys
 from dataclasses import dataclass
+from fractions import Fraction
 from pathlib import Path
-from typing import Optional
+from typing import Any, ClassVar, Dict, List, Optional, Tuple
 
 if __package__ in (None, ""):  # run by path: uv run "<plugin root>/scripts/<file>.py"
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # its own package, never the cwd
 
-from pydantic import BaseModel, Field, field_validator, model_validator  # noqa: E402
-
+from scripts.input_check import (  # noqa: E402
+    EXIT_INPUTS,
+    check,
+    checked_input,
+    format_problem,
+    limits,
+    read_json_input,
+)
 from scripts.utils.enums import GrowthStage, MetricHealth  # noqa: E402
+from scripts.utils.exact import Number, as_written, shown  # noqa: E402
 from scripts.utils.magic_number import calculate_magic_number  # noqa: E402
 
 
-class RuleOf40Input(BaseModel):
+@dataclass
+class RuleOf40Input:
     """Input data for Rule of 40 calculation.
 
     Attributes:
         revenue_growth_rate: Revenue growth rate as a percentage (can be negative)
         ebitda_margin: EBITDA margin as a percentage (can be negative)
-        company_stage: Growth stage for contextualized analysis (optional)
+        company_stage: Growth stage, used only for health_status (optional)
         previous_period_growth: Previous period's growth rate for trend analysis (optional)
         previous_period_margin: Previous period's EBITDA margin for trend analysis (optional)
         arr: Annual Recurring Revenue for context (optional)
         quarterly_net_new_arr: Net new ARR added in most recent quarter, for Magic Number (optional)
         prior_quarter_sm_spend: S&M spend in prior quarter, for Magic Number (optional)
+        target: Rule of 40 target to grade against: 40, 50 or 60 (optional)
+        fcf_margin: Free cash flow margin as a percentage (optional)
+        months_of_revenue: Months the product has earned revenue, 1 to 1200 (optional)
+        nrr: Net revenue retention as a percentage (optional)
+        gross_margin: Gross margin as a percentage (optional)
     """
 
-    revenue_growth_rate: float = Field(
-        description="Revenue growth rate as percentage (e.g., 50 for 50% growth)"
-    )
-    ebitda_margin: float = Field(
-        description="EBITDA margin as percentage (e.g., -10 for -10% margin)"
-    )
-    company_stage: Optional[GrowthStage] = Field(
-        default=None, description="Company growth stage for contextualized analysis"
-    )
-    previous_period_growth: Optional[float] = Field(
-        default=None, description="Previous period revenue growth rate (%)"
-    )
-    previous_period_margin: Optional[float] = Field(
-        default=None, description="Previous period EBITDA margin (%)"
-    )
-    arr: Optional[float] = Field(default=None, gt=0, description="Annual Recurring Revenue")
-    quarterly_net_new_arr: Optional[float] = Field(
-        default=None, description="Net new ARR added in the most recent quarter (can be negative)"
-    )
-    prior_quarter_sm_spend: Optional[float] = Field(
-        default=None, ge=0, description="Sales & Marketing spend in the prior quarter"
+    TOGETHER: ClassVar[Tuple[Tuple[str, str], ...]] = (
+        ("previous_period_growth", "previous_period_margin"),
+        ("quarterly_net_new_arr", "prior_quarter_sm_spend"),
     )
 
-    @field_validator("revenue_growth_rate")
-    @classmethod
-    def validate_growth(cls, v: float) -> float:
-        """Ensure growth rate is reasonable."""
-        if v > 1000:  # 1000% growth sanity check
-            raise ValueError("Growth rate seems unreasonably high (>1000%)")
-        if v < -100:  # Complete revenue loss
-            raise ValueError("Growth rate cannot be less than -100%")
-        return v
+    revenue_growth_rate: float = limits(ge=-100, le=1000)
+    ebitda_margin: float = limits(ge=-500, le=100)
+    company_stage: Optional[GrowthStage] = None
+    previous_period_growth: Optional[float] = None
+    previous_period_margin: Optional[float] = None
+    arr: Optional[float] = limits(gt=0, le=100_000_000_000, default=None)
+    quarterly_net_new_arr: Optional[float] = None
+    prior_quarter_sm_spend: Optional[float] = limits(ge=0, default=None)
+    target: Optional[int] = limits(one_of=(40, 50, 60), default=None)
+    fcf_margin: Optional[float] = limits(ge=-500, le=100, default=None)
+    months_of_revenue: Optional[int] = limits(gt=0, le=1200, default=None)
+    nrr: Optional[float] = limits(ge=0, le=1000, default=None)
+    gross_margin: Optional[float] = limits(ge=-500, le=100, default=None)
 
-    @field_validator("ebitda_margin")
-    @classmethod
-    def validate_margin(cls, v: float) -> float:
-        """Ensure EBITDA margin is reasonable."""
-        if v > 100:  # Cannot have >100% margin
-            raise ValueError("EBITDA margin cannot exceed 100%")
-        if v < -500:  # Extreme loss sanity check
-            raise ValueError("EBITDA margin seems unreasonably low (<-500%)")
-        return v
 
-    @field_validator("arr")
-    @classmethod
-    def validate_arr(cls, v: Optional[float]) -> Optional[float]:
-        """Ensure ARR is reasonable if provided."""
-        if v is not None and v > 100_000_000_000:  # $100B sanity check
-            raise ValueError("ARR seems unreasonably high (>$100B)")
-        return v
+# The classes input_check reads, in the order fields.json recorded them.
+INPUT_CLASSES = (RuleOf40Input,)
 
-    @model_validator(mode="after")
-    def validate_trend_data(self) -> "RuleOf40Input":
-        """Ensure trend data is complete if provided."""
-        has_growth_trend = self.previous_period_growth is not None
-        has_margin_trend = self.previous_period_margin is not None
 
-        if has_growth_trend != has_margin_trend:
-            raise ValueError(
-                "Both previous_period_growth and previous_period_margin must be provided together for trend analysis"  # noqa: E501
-            )
+@dataclass
+class RuleOf40Targets:
+    """The one key of setup's `targets` this script reads (spec 0.16.0 section 1)."""
 
-        return self
+    rule_of_40_target: Optional[int] = limits(one_of=(40, 50, 60), default=None)
+
+
+@dataclass
+class AssumptionsTargets:
+    """Setup's assumptions file, as `--assumptions` reads it. Every other key is ignored.
+
+    Not an input class: it is checked only by `read_stored_target`.
+    """
+
+    targets: Optional[RuleOf40Targets] = None
+
+
+def read_stored_target(path: Path) -> Optional[int]:
+    """Setup's stored target from the assumptions file at `path`, or None when absent.
+
+    A file that cannot be read or does not parse prints one line and exits 1. A file
+    with problems prints its own header and one line per problem, and exits 3.
+    """
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError) as e:
+        why = getattr(e, "strerror", None) or e
+        print(f"Error: the assumptions file {path} cannot be read: {why}", file=sys.stderr)
+        sys.exit(1)
+    except (ValueError, RecursionError) as e:
+        print(f"Error: the assumptions file {path} is not valid JSON: {e}", file=sys.stderr)
+        sys.exit(1)
+    found, problems = check(AssumptionsTargets, raw)
+    if problems or found is None:
+        print(f"Error: Invalid assumptions file {path}:", file=sys.stderr)
+        for p in problems:
+            print(f"- {format_problem(p)}", file=sys.stderr)
+        raise SystemExit(EXIT_INPUTS)
+    return None if found.targets is None else found.targets.rule_of_40_target
+
+# The constants table (spec 0.15.0, "Verified sources"). Every quoted source string
+# lives here, and nowhere else in the plugin's code: the report and `--help` are built
+# from it, and test_rule_of_40_docs.py holds each quote in the docs to a QUOTES fragment
+# and each ladder Source cell to LADDER_SOURCES. Each quoted fragment is a substring of
+# its verified passage, character for character (test_rule_of_40_targets.py,
+# TestSources).
+# Source id -> (title, date as the source prints it; None when the page shows no date).
+SOURCES: Dict[str, Tuple[str, Optional[str]]] = {
+    "FELD": ("The Rule of 40% For a Healthy SaaS Company", "3 Feb 2015"),
+    "VISTA": ("Rethinking Software Benchmarks in an AI-Driven Market", "8 Jan 2026"),
+    "ICONIQ": ("The ICONIQ Enterprise Five", None),
+    "BVP-AI": ("The State of AI 2025", "13 Aug 2025"),
+    "BVP-X": ("The Rule of X", "2 Jan 2024"),
+    "MERITECH": ("Software Pulse", "14-August-2026"),
+}
+FELD_QUOTE = "The 40% rule is that your growth rate + your profit should add up to 40%."
+VISTA_QUOTE = "an emerging aspiration, not a universal baseline"
+VISTA_SHORT = "an emerging aspiration"
+ICONIQ_WEIGHT = (
+    "we typically only begin to place real weight against Rule of 40 for companies "
+    "with at least $25M ARR"
+)
+ICONIQ_REASON = (
+    "exceptional year-over-year growth inflates Rule of 40 performance for early-stage companies"
+)
+ICONIQ_CITATION = f"ICONIQ, {SOURCES['ICONIQ'][0]} (2025 KPIs)"
+
+# (source id, quoted fragment), one row per quote.
+QUOTES: Tuple[Tuple[str, str], ...] = (
+    ("FELD", FELD_QUOTE),
+    ("VISTA", VISTA_QUOTE),
+    ("VISTA", VISTA_SHORT),
+    ("ICONIQ", ICONIQ_WEIGHT),
+    ("ICONIQ", ICONIQ_REASON),
+)
+
+# The Source cell of each ladder row (spec section 4).
+LADDER_SOURCES: Dict[int, str] = {
+    40: f'Feld (2015): "{FELD_QUOTE}"',
+    50: "No published benchmark found. A bar you set.",
+    60: f'Vista Equity Partners ({SOURCES["VISTA"][1]}): "{VISTA_QUOTE}".',
+}
+ICONIQ_CAUTION = (
+    f'Caution (ICONIQ): "{ICONIQ_WEIGHT}", because "{ICONIQ_REASON}" ({ICONIQ_CITATION}).'
+)
+# A paraphrase of Bessemer's figures, not a quote.
+GROSS_MARGIN_SOURCE = (
+    f"Bessemer, {SOURCES['BVP-AI'][0]} ({SOURCES['BVP-AI'][1]}): AI Supernovas average 25% "
+    "gross margins; Shooting Stars about 60%."
+)
+SPLIT_LINE = (
+    "The EBITDA and FCF lines disagree at {target}. The two margins differ by capital "
+    "spending, stock-based pay, working capital, interest and tax. Use the margin your "
+    "board or investors use."
+)
+WEIGHTED_LABEL = "plugin convention, not graded"
+
+TARGETS = (40, 50, 60)
+DEFAULT_TARGET = 40
+
+
+@dataclass
+class TargetLine:
+    """One margin against the target (spec section 2).
+
+    Attributes:
+        basis: "ebitda" or "fcf"
+        margin: the margin, as a percentage
+        score: growth + margin
+        status: "met", "short" or "not_graded"
+        short_by: target - score when the status is "short", else None
+    """
+
+    basis: str
+    margin: Fraction
+    score: Fraction
+    status: str
+    short_by: Optional[Fraction]
+
+
+def target_status_for(
+    growth: Fraction,
+    ebitda_margin: Fraction,
+    fcf_margin: Optional[Fraction],
+    target: int,
+    months_of_revenue: Optional[int],
+) -> Tuple[str, List[TargetLine]]:
+    """The target status and one line per given margin, EBITDA first (spec section 2).
+
+    A line is met when its score is at least the target. The product is not graded
+    when `months_of_revenue` is given and is 12 or less. Otherwise the status is
+    "met" when every line is met, "short" when every line is short, else "split".
+    """
+    growth = as_written(growth)
+    margins = [("ebitda", as_written(ebitda_margin))]
+    if fcf_margin is not None:
+        margins.append(("fcf", as_written(fcf_margin)))
+    graded = months_of_revenue is None or months_of_revenue > 12
+    lines = []
+    for basis, margin in margins:
+        score = growth + margin
+        if not graded:
+            status, short_by = "not_graded", None
+        elif score >= target:
+            status, short_by = "met", None
+        else:
+            status, short_by = "short", target - score
+        lines.append(TargetLine(basis, margin, score, status, short_by))
+    if not graded:
+        return "not_graded", lines
+    statuses = {line.status for line in lines}
+    if statuses == {"met"}:
+        return "met", lines
+    if statuses == {"short"}:
+        return "short", lines
+    return "split", lines
+
+
+def _json2(x: Fraction) -> float:
+    """A new JSON figure: `x` at 2 places, with a negative zero written 0.0 (spec section 5)."""
+    value = float(shown(x, 2))
+    return 0.0 if value == 0 else value
+
+
+def _ladder_cell(x: Fraction) -> str:
+    """A ladder cell: score minus bar at 1 place, with a sign (spec section 4).
+
+    An exact zero prints 0.0 (`shown` gives it no sign). A value that is not zero
+    but prints as zero keeps its sign: -0.0 below the bar, +0.0 above it.
+    """
+    text = str(shown(x, 1))
+    return "+" + text if x > 0 else text
+
+
+@dataclass
+class LadderRow:
+    """One bar of the ladder (spec section 4).
+
+    Attributes:
+        bar: 40, 50 or 60
+        target: True on the target's row
+        ebitda: the EBITDA score minus the bar (never the score)
+        fcf: the FCF score minus the bar, or None when fcf_margin is not given
+        source: the row's Source cell
+    """
+
+    bar: int
+    target: bool
+    ebitda: Fraction
+    fcf: Optional[Fraction]
+    source: str
+
+
+def _ladder(lines: List[TargetLine], target: int) -> List[LadderRow]:
+    """Each line's score minus each bar, 40, 50 and 60. Arithmetic, not a verdict, so it
+    is the same whether or not the product is graded."""
+    scores = {line.basis: line.score for line in lines}
+    fcf = scores.get("fcf")
+    return [LadderRow(bar, bar == target, scores["ebitda"] - bar,
+                      None if fcf is None else fcf - bar, LADDER_SOURCES[bar])
+            for bar in TARGETS]
+
+
+def _reference_lines(
+    nrr: Optional[Fraction], gross_margin: Optional[Fraction], months_of_revenue: Optional[int]
+) -> List[str]:
+    """The Reference Lines as a list of "<label>: <rest>" (spec section 4).
+
+    The list is joined by newlines in the JSON.
+
+    Under the age gate (12 months or less) the NRR line says it is not available,
+    whether `nrr` is given or not. No reference line enters the score or the status.
+    """
+    lines = []
+    if months_of_revenue is not None and months_of_revenue <= 12:
+        lines.append("NRR: not available before the thirteenth month of revenue.")
+    elif nrr is not None:
+        lines.append(f"NRR: {shown(nrr, 1):.1f}%")
+    if gross_margin is not None:
+        lines.append(f"Gross Margin: {shown(gross_margin, 1):.1f}%. {GROSS_MARGIN_SOURCE}")
+    return lines
 
 
 @dataclass
@@ -125,7 +320,19 @@ class RuleOf40Result:
         weighted_rule_of_40: Weighted Rule of 40 (1.33 × Growth + 0.67 × EBITDA)
         revenue_growth_rate: Revenue growth rate percentage
         ebitda_margin: EBITDA margin percentage
+        fcf_margin: Free cash flow margin percentage, or None when not given. The
+            markdown prints it; the JSON does not (spec section 5)
         health_status: Overall health assessment
+        target: The target graded against: 40, 50 or 60
+        target_source: "chosen" when the input gave the target, else "setup" when
+            setup's stored target applied, else "default"
+        target_status: "met", "short", "split" or "not_graded"
+        target_lines: One line per given margin, EBITDA first
+        target_notes: The Target section's split, age and size lines, without "- ",
+            joined by newlines, or "" (spec section 5)
+        ladder: One row per bar, 40, 50 and 60: each score minus the bar
+        reference_lines: The Reference Lines, "<label>: <rest>", or [] (spec section 4);
+            joined by newlines in the JSON
         benchmark_notes: Benchmark comparison and context
         balance_analysis: Analysis of growth vs. profitability balance
         recommendations: List of actionable recommendations
@@ -133,11 +340,19 @@ class RuleOf40Result:
         magic_number: Optional Magic Number analysis dict if quarterly inputs provided
     """
 
-    rule_of_40_score: float
-    weighted_rule_of_40: float
-    revenue_growth_rate: float
-    ebitda_margin: float
+    rule_of_40_score: Number
+    weighted_rule_of_40: Number
+    revenue_growth_rate: Number
+    ebitda_margin: Number
+    fcf_margin: Optional[Number]
     health_status: MetricHealth
+    target: int
+    target_source: str
+    target_status: str
+    target_lines: List[TargetLine]
+    target_notes: str
+    ladder: List[LadderRow]
+    reference_lines: List[str]
     benchmark_notes: str
     balance_analysis: str
     recommendations: list[str]
@@ -145,7 +360,9 @@ class RuleOf40Result:
     magic_number: Optional[dict] = None
 
 
-def calculate_rule_of_40(data: RuleOf40Input) -> RuleOf40Result:
+def calculate_rule_of_40(
+    data: RuleOf40Input, stored_target: Optional[int] = None
+) -> RuleOf40Result:
     """Calculate Rule of 40 and weighted Rule of 40.
 
     Classic Rule of 40 Formula:
@@ -154,61 +371,86 @@ def calculate_rule_of_40(data: RuleOf40Input) -> RuleOf40Result:
     Weighted Rule of 40 Formula:
         Weighted Rule of 40 = 1.33 × Revenue Growth Rate (%) + 0.67 × EBITDA Margin (%)
 
-    The weighted formula reflects that growth is typically valued ~2x more than profitability
-    in the public markets, especially for high-growth SaaS companies.
+    In valuation studies, growth outweighs FCF margin: 2–3 times for late-stage cloud
+    companies (Bessemer, The Rule of X, 2024) and 3.8 times on ARR multiples (Meritech
+    Software Pulse, 14-August-2026). This score uses EBITDA margin; the weights are a
+    plugin convention.
 
-    Health Thresholds:
-    - ≥ 40: Excellent (healthy balance, IPO-ready)
-    - 30-40: Good (solid performance, improving toward excellence)
-    - 20-30: Warning (needs improvement, below market expectations)
-    - < 20: Critical (significant issues, requires urgent action)
+    The target rule: each margin given is scored as growth + margin against the target
+    (40 by default, or 50 or 60 as chosen), and a score equal to the target meets it. A
+    product with 12 or fewer months of revenue is not graded (`target_status_for`).
 
     Args:
         data: Input data for Rule of 40 calculation
+        stored_target: Setup's stored target (40, 50 or 60), used when `data.target`
+            is None. Never read from the input.
 
     Returns:
         RuleOf40Result with calculated scores and comprehensive analysis
 
     Example:
-        >>> input_data = RuleOf40Input(
+        >>> from scripts.input_check import build
+        >>> input_data = build(
+        ...     RuleOf40Input,
         ...     revenue_growth_rate=50.0,
         ...     ebitda_margin=-5.0,
         ...     company_stage=GrowthStage.GROWTH
         ... )
         >>> result = calculate_rule_of_40(input_data)
-        >>> print(f"Rule of 40: {result.rule_of_40_score:.1f}%")
+        >>> print(f"Rule of 40: {shown(result.rule_of_40_score, 1):.1f}%")
         Rule of 40: 45.0%
     """
-    # Calculate classic Rule of 40
-    rule_of_40_score = data.revenue_growth_rate + data.ebitda_margin
+    # Every input is read as written, so 32.3 + -12.3 is 20, not 19.999...
+    growth = as_written(data.revenue_growth_rate)
+    margin = as_written(data.ebitda_margin)
+    arr = None if data.arr is None else as_written(data.arr)
 
-    # Calculate weighted Rule of 40 (growth weighted 2x profitability)
-    weighted_rule_of_40 = (1.33 * data.revenue_growth_rate) + (0.67 * data.ebitda_margin)
+    # Calculate classic Rule of 40
+    rule_of_40_score = growth + margin
+
+    # Calculate weighted Rule of 40. In valuation studies, growth outweighs FCF margin:
+    # 2–3 times for late-stage cloud companies (Bessemer, The Rule of X, 2024) and 3.8
+    # times on ARR multiples (Meritech Software Pulse, 14-August-2026). This score uses
+    # EBITDA margin; the weights are a plugin convention.
+    weighted_rule_of_40 = (Fraction("1.33") * growth) + (Fraction("0.67") * margin)
 
     # Assess health status
     health_status = _assess_health(rule_of_40_score, data.company_stage)
 
-    # Generate benchmark notes
-    benchmark_notes = _generate_benchmark_notes(
-        rule_of_40_score, weighted_rule_of_40, data.company_stage, data.arr
-    )
+    # Grade against the target, on each given margin (spec section 2)
+    if data.target is not None:
+        target, target_source = data.target, "chosen"
+    elif stored_target is not None:
+        target, target_source = stored_target, "setup"
+    else:
+        target, target_source = DEFAULT_TARGET, "default"
+    fcf_margin = None if data.fcf_margin is None else as_written(data.fcf_margin)
+    target_status, target_lines = target_status_for(
+        growth, margin, fcf_margin, target, data.months_of_revenue)
+    target_notes = _target_notes(target, target_status, data.months_of_revenue, arr)
+    ladder = _ladder(target_lines, target)
+    reference_lines = _reference_lines(
+        None if data.nrr is None else as_written(data.nrr),
+        None if data.gross_margin is None else as_written(data.gross_margin),
+        data.months_of_revenue)
 
-    # Analyze growth vs. profitability balance
-    balance_analysis = _analyze_balance(data.revenue_growth_rate, data.ebitda_margin, data.company_stage)  # noqa: E501
+    # Generate benchmark notes
+    benchmark_notes = _generate_benchmark_notes(rule_of_40_score, weighted_rule_of_40, arr)
+
+    # State growth and profitability side by side
+    balance_analysis = _analyze_balance(growth, margin)
 
     # Generate recommendations
-    recommendations = _generate_recommendations(
-        rule_of_40_score, data.revenue_growth_rate, data.ebitda_margin, data.company_stage
-    )
+    recommendations = _generate_recommendations(target_status, target, target_lines)
 
     # Generate trend analysis if previous period data provided
     trend_analysis = None
     if data.previous_period_growth is not None and data.previous_period_margin is not None:
         trend_analysis = _analyze_trends(
-            data.revenue_growth_rate,
-            data.ebitda_margin,
-            data.previous_period_growth,
-            data.previous_period_margin,
+            growth,
+            margin,
+            as_written(data.previous_period_growth),
+            as_written(data.previous_period_margin),
             rule_of_40_score,
         )
 
@@ -229,9 +471,17 @@ def calculate_rule_of_40(data: RuleOf40Input) -> RuleOf40Result:
     return RuleOf40Result(
         rule_of_40_score=rule_of_40_score,
         weighted_rule_of_40=weighted_rule_of_40,
-        revenue_growth_rate=data.revenue_growth_rate,
-        ebitda_margin=data.ebitda_margin,
+        revenue_growth_rate=growth,
+        ebitda_margin=margin,
+        fcf_margin=fcf_margin,
         health_status=health_status,
+        target=target,
+        target_source=target_source,
+        target_status=target_status,
+        target_lines=target_lines,
+        target_notes=target_notes,
+        ladder=ladder,
+        reference_lines=reference_lines,
         benchmark_notes=benchmark_notes,
         balance_analysis=balance_analysis,
         recommendations=recommendations,
@@ -240,8 +490,33 @@ def calculate_rule_of_40(data: RuleOf40Input) -> RuleOf40Result:
     )
 
 
-def _assess_health(score: float, stage: Optional[GrowthStage]) -> MetricHealth:
+def _target_notes(
+    target: int, status: str, months_of_revenue: Optional[int], arr: Optional[Fraction]
+) -> str:
+    """The Target section's lines 4 to 6 (spec section 4), without "- ", joined by newlines."""
+    notes = []
+    if status == "split":
+        # str.replace, not .format: the source guard refuses every .format( call
+        notes.append(SPLIT_LINE.replace("{target}", str(target)))
+    if months_of_revenue is None:
+        notes.append("Age not checked: months_of_revenue was not given.")
+    elif months_of_revenue <= 12:
+        notes.append(
+            f"Not graded: months of revenue: {months_of_revenue}. "
+            "Growth is not a year-on-year rate before the thirteenth month."
+        )
+    if arr is None:
+        notes.append("Size not checked: arr was not given.")
+    elif arr < 25_000_000:
+        notes.append(ICONIQ_CAUTION)
+    return "\n".join(notes)
+
+
+def _assess_health(score: Number, stage: Optional[GrowthStage]) -> MetricHealth:
     """Assess health status based on Rule of 40 score and company stage.
+
+    These stage bands have no published source. They are kept only so that
+    health_status does not change.
 
     Args:
         score: Rule of 40 score
@@ -294,258 +569,85 @@ def _assess_health(score: float, stage: Optional[GrowthStage]) -> MetricHealth:
 
 
 def _generate_benchmark_notes(
-    score: float,
-    weighted_score: float,
-    stage: Optional[GrowthStage],
-    arr: Optional[float],
+    score: Fraction, weighted_score: Fraction, arr: Optional[Fraction]
 ) -> str:
-    """Generate benchmark comparison notes.
+    """The Benchmark Comparison lines (spec section 4): the person's own figures only.
 
     Args:
         score: Rule of 40 score
         weighted_score: Weighted Rule of 40 score
-        stage: Company growth stage
         arr: Annual Recurring Revenue (optional)
 
     Returns:
-        Formatted benchmark notes string
+        The classic and weighted scores, and the ARR when given, one per line
     """
-    notes = []
-
-    # Overall benchmark
-    notes.append(f"Classic Rule of 40: {score:.1f}%")
-    notes.append(f"Weighted Rule of 40: {weighted_score:.1f}%")
-
-    # Industry benchmarks
-    if score >= 40:
-        notes.append(
-            "Exceeds the Rule of 40 threshold - indicates excellent balance of growth and profitability."  # noqa: E501
-        )
-        notes.append("Top quartile performance for public SaaS companies.")
-    elif score >= 30:
-        notes.append("Good performance, approaching Rule of 40 excellence.")
-        notes.append("Second quartile performance - above median for public SaaS companies.")
-    elif score >= 20:
-        notes.append("Below expectations for healthy SaaS companies.")
-        notes.append("Third quartile performance - improvement needed.")
-    else:
-        notes.append("Critical - significantly below Rule of 40 threshold.")
-        notes.append("Bottom quartile performance - urgent action required.")
-
-    # Stage-specific context
-    if stage == GrowthStage.EARLY:
-        notes.append(
-            "Early stage: Prioritize growth and product-market fit. Profitability can come later."
-        )
-    elif stage == GrowthStage.GROWTH:
-        notes.append("Growth stage: Balance rapid expansion with improving unit economics.")
-    elif stage == GrowthStage.SCALE:
-        notes.append(
-            "Scale stage: Optimize for efficient growth - every dollar should drive measurable growth or profit improvement."  # noqa: E501
-        )
-    elif stage == GrowthStage.MATURE:
-        notes.append("Mature stage: Emphasize profitability while maintaining sustainable growth.")
-
-    # ARR-specific context
+    notes = [
+        f"Classic Rule of 40: {shown(score, 1):.1f}%",
+        f"Weighted Rule of 40: {shown(weighted_score, 1):.1f}% ({WEIGHTED_LABEL})",
+    ]
     if arr is not None:
-        if arr < 1_000_000:
-            notes.append(f"ARR: ${arr:,.0f} - Pre-$1M ARR, focus on finding product-market fit.")
-        elif arr < 10_000_000:
-            notes.append(
-                f"ARR: ${arr:,.0f} - $1M-$10M ARR range, focus on scaling go-to-market efficiently."
-            )
-        elif arr < 100_000_000:
-            notes.append(
-                f"ARR: ${arr:,.0f} - $10M-$100M ARR range, optimize for efficient growth at scale."
-            )
-        else:
-            notes.append(
-                f"ARR: ${arr:,.0f} - $100M+ ARR, public market expectations for balanced performance."  # noqa: E501
-            )
-
+        notes.append(f"ARR: ${shown(arr, 0):,.0f}")
     return "\n".join(notes)
 
 
-def _analyze_balance(
-    growth: float, margin: float, stage: Optional[GrowthStage]
-) -> str:
-    """Analyze the balance between growth and profitability.
+def _analyze_balance(growth: Fraction, margin: Fraction) -> str:
+    """The Growth vs. Profitability Balance lines (spec section 4): the two figures.
 
     Args:
         growth: Revenue growth rate
         margin: EBITDA margin
-        stage: Company growth stage
 
     Returns:
-        Analysis of growth vs. profitability balance
+        The growth rate and the EBITDA margin, one per line
     """
-    analysis = []
-
-    # Determine balance type
-    if growth > 40 and margin < 0:
-        balance_type = "Hypergrowth with investment (growth-first strategy)"
-    elif growth > 30 and margin < 10:
-        balance_type = "Growth-focused with moderate burn"
-    elif growth < 20 and margin > 20:
-        balance_type = "Profitability-focused (mature/efficient growth)"
-    elif abs(growth - margin) < 10:
-        balance_type = "Balanced growth and profitability"
-    elif growth > margin:
-        balance_type = "Growth-prioritized"
-    else:
-        balance_type = "Profitability-prioritized"
-
-    analysis.append(f"Balance Type: {balance_type}")
-    analysis.append(f"Growth Rate: {growth:.1f}%")
-    analysis.append(f"EBITDA Margin: {margin:.1f}%")
-
-    # Stage appropriateness
-    if stage == GrowthStage.EARLY:
-        if growth > 50:
-            analysis.append("Appropriate for early stage - strong growth focus.")
-        else:
-            analysis.append("Consider: Early stage companies should prioritize high growth.")
-    elif stage == GrowthStage.GROWTH:
-        if growth > 30 and margin > -20:
-            analysis.append("Good balance for growth stage - scaling efficiently.")
-        elif margin < -30:
-            analysis.append("Warning: Burn rate may be unsustainable for growth stage.")
-        elif growth < 30:
-            analysis.append("Consider: Growth stage companies should aim for >30% growth.")
-    elif stage == GrowthStage.SCALE:
-        if 20 <= growth <= 50 and margin > 0:
-            analysis.append("Excellent balance for scale stage - efficient growth with profitability.")  # noqa: E501
-        elif margin < 0:
-            analysis.append("Consider: Scale stage companies should aim for profitability.")
-    elif stage == GrowthStage.MATURE:
-        if margin > 20:
-            analysis.append("Strong profitability appropriate for mature companies.")
-        if growth < 10:
-            analysis.append("Note: Low growth typical for mature businesses, but ensure it's sustainable.")  # noqa: E501
-
-    # Growth vs. margin trade-off analysis
-    if growth < 10 and margin < 10:
-        analysis.append("CRITICAL: Neither growth nor profitability are strong - requires urgent review.")  # noqa: E501
-    elif growth > 100 and margin < -50:
-        analysis.append(
-            "Warning: Hypergrowth with very high burn - ensure unit economics will improve at scale."  # noqa: E501
-        )
-
-    return "\n".join(analysis)
+    return "\n".join([
+        f"Growth Rate: {shown(growth, 1):.1f}%",
+        f"EBITDA Margin: {shown(margin, 1):.1f}%",
+    ])
 
 
-def _generate_recommendations(
-    score: float, growth: float, margin: float, stage: Optional[GrowthStage]
-) -> list[str]:
-    """Generate actionable recommendations based on Rule of 40 analysis.
+def _gap_text(gap: Fraction) -> str:
+    """The gap to the target score, for a recommendation.
 
-    Args:
-        score: Rule of 40 score
-        growth: Revenue growth rate
-        margin: EBITDA margin
-        stage: Company growth stage
-
-    Returns:
-        List of actionable recommendations
+    It is `gap` at 1 place, rounded half away from zero, with a trailing `.0`
+    dropped. A gap above 0 that prints as 0 reads "less than 0.1".
     """
+    text = str(shown(gap, 1))
+    if text.endswith(".0"):
+        text = text[:-2]
+    if gap > 0 and text == "0":
+        return "less than 0.1"
+    return text
+
+
+def _generate_recommendations(status: str, target: int, lines: List[TargetLine]) -> List[str]:
+    """The Recommendations of spec section 4. The plugin names no lever.
+
+    Short or split: one item per short line, EBITDA first, with its gap. Met: one item.
+    Not graded: one item, whatever the line scores say.
+    """
+    if status == "not_graded":
+        return ["No verdict before the thirteenth month of revenue. Run it again then."]
+    if status == "met":
+        return [f"Meets the target of {target} on every margin given."]
     recommendations = []
-
-    # Primary recommendations based on score
-    if score >= 40:
-        recommendations.append("Maintain excellent performance - you're in the top quartile of SaaS companies.")  # noqa: E501
-        if growth > 50 and margin < 10:
-            recommendations.append(
-                "As growth naturally slows, begin gradually improving profitability to maintain Rule of 40 compliance."  # noqa: E501
-            )
-    elif score >= 30:
+    for line in lines:
+        if line.status != "short":
+            continue
+        name, gap = line.basis.upper(), _gap_text(line.short_by)
         recommendations.append(
-            f"Improve score by {40 - score:.0f} points to reach Rule of 40 excellence (40+)."
+            f"The {name} basis is short of {target} by {gap}: closes with {gap} points of "
+            f"growth or {gap} points of {name} margin."
         )
-    else:
-        recommendations.append(
-            f"URGENT: Improve score by {40 - score:.0f} points to reach healthy levels. Consider both growth acceleration and cost optimization."  # noqa: E501
-        )
-
-    # Growth-specific recommendations
-    if growth < 20:
-        recommendations.append(
-            "Low growth (<20%): Consider growth investments - increase sales/marketing, expand into new segments, or accelerate product innovation."  # noqa: E501
-        )
-        if stage in (GrowthStage.EARLY, GrowthStage.GROWTH):
-            recommendations.append(
-                "For your growth stage, aim for at least 50%+ growth. Evaluate product-market fit and go-to-market effectiveness."  # noqa: E501
-            )
-    elif growth > 100 and margin < -30:
-        recommendations.append(
-            "Hypergrowth with high burn: Validate unit economics improve at scale. Ensure CAC payback < 12 months."  # noqa: E501
-        )
-
-    # Margin-specific recommendations
-    if margin < -20:
-        recommendations.append(
-            "Negative margin (<-20%): Implement cost optimization initiatives. Review headcount efficiency, infrastructure costs, and gross margins."  # noqa: E501
-        )
-        recommendations.append(
-            "Create path to positive EBITDA margin. Target: reduce burn by 30-50% while maintaining growth."  # noqa: E501
-        )
-    elif margin < 0:
-        recommendations.append(
-            "Negative margin: Continue path to profitability. Focus on improving gross margins and sales efficiency."  # noqa: E501
-        )
-    elif margin > 30 and growth < 20:
-        recommendations.append(
-            "High profitability but low growth: Consider reinvesting profits into growth initiatives (product, sales, marketing)."  # noqa: E501
-        )
-
-    # Balance recommendations
-    if growth < 10 and margin < 10:
-        recommendations.append(
-            "CRITICAL: Both metrics weak. Conduct comprehensive business review - evaluate product-market fit, unit economics, and organizational efficiency."  # noqa: E501
-        )
-        recommendations.append("Consider: product pivot, market repositioning, or strategic alternatives.")  # noqa: E501
-    elif abs(growth) < abs(margin) and stage in (GrowthStage.EARLY, GrowthStage.GROWTH):
-        recommendations.append(
-            "For your stage, consider shifting from profitability focus to growth investments."
-        )
-    elif margin < 0 and growth < margin * -1:
-        recommendations.append(
-            "Burn exceeds growth rate - unsustainable. Reduce costs or accelerate revenue growth urgently."  # noqa: E501
-        )
-
-    # Stage-specific recommendations
-    if stage == GrowthStage.EARLY:
-        recommendations.append(
-            "Early stage: Prioritize product-market fit and growth. Profitability can wait."
-        )
-        recommendations.append("Target: >50% growth rate, even with negative margins.")
-    elif stage == GrowthStage.GROWTH:
-        recommendations.append("Growth stage: Balance rapid expansion with improving unit economics.")  # noqa: E501
-        recommendations.append("Target: 30-50% growth with path to profitability clear.")
-    elif stage == GrowthStage.SCALE:
-        recommendations.append("Scale stage: Optimize for efficient growth.")
-        recommendations.append("Target: 20-40% growth with positive EBITDA margins.")
-    elif stage == GrowthStage.MATURE:
-        recommendations.append("Mature stage: Focus on profitability and sustainable growth.")
-        recommendations.append("Target: 10-30% growth with 20%+ EBITDA margins.")
-
-    # Tactical recommendations
-    if score < 40:
-        recommendations.append(
-            "Track Rule of 40 monthly. Set quarterly OKRs to improve score through growth acceleration, margin improvement, or both."  # noqa: E501
-        )
-        recommendations.append(
-            "Consider: Implement zero-based budgeting, optimize CAC payback, improve gross margins, or accelerate product-led growth."  # noqa: E501
-        )
-
     return recommendations
 
 
 def _analyze_trends(
-    current_growth: float,
-    current_margin: float,
-    previous_growth: float,
-    previous_margin: float,
-    current_score: float,
+    current_growth: Number,
+    current_margin: Number,
+    previous_growth: Number,
+    previous_margin: Number,
+    current_score: Number,
 ) -> str:
     """Analyze trends from previous period to current period.
 
@@ -571,41 +673,21 @@ def _analyze_trends(
     analysis.append("=" * 50)
 
     if score_change > 0:
-        analysis.append(f"Rule of 40 improved by {score_change:.1f} points ({previous_score:.1f}% → {current_score:.1f}%) - Positive trend!")  # noqa: E501
+        analysis.append(f"Rule of 40 improved by {shown(score_change, 1):.1f} points ({shown(previous_score, 1):.1f}% → {shown(current_score, 1):.1f}%) - Positive trend!")  # noqa: E501
     elif score_change < 0:
-        analysis.append(f"Rule of 40 declined by {abs(score_change):.1f} points ({previous_score:.1f}% → {current_score:.1f}%) - Negative trend.")  # noqa: E501
+        analysis.append(f"Rule of 40 declined by {shown(abs(score_change), 1):.1f} points ({shown(previous_score, 1):.1f}% → {shown(current_score, 1):.1f}%) - Negative trend.")  # noqa: E501
     else:
-        analysis.append(f"Rule of 40 unchanged at {current_score:.1f}%.")
+        analysis.append(f"Rule of 40 unchanged at {shown(current_score, 1):.1f}%.")
 
     # Growth trend
-    if abs(growth_change) > 0.1:
+    if abs(growth_change) > Fraction("0.1"):
         direction = "increased" if growth_change > 0 else "decreased"
-        analysis.append(f"Growth {direction} by {abs(growth_change):.1f} points ({previous_growth:.1f}% → {current_growth:.1f}%)")  # noqa: E501
+        analysis.append(f"Growth {direction} by {shown(abs(growth_change), 1):.1f} points ({shown(previous_growth, 1):.1f}% → {shown(current_growth, 1):.1f}%)")  # noqa: E501
 
     # Margin trend
-    if abs(margin_change) > 0.1:
+    if abs(margin_change) > Fraction("0.1"):
         direction = "improved" if margin_change > 0 else "declined"
-        analysis.append(f"EBITDA margin {direction} by {abs(margin_change):.1f} points ({previous_margin:.1f}% → {current_margin:.1f}%)")  # noqa: E501
-
-    # Interpretation
-    if score_change > 5:
-        analysis.append("Strong improvement - maintaining this momentum is critical.")
-    elif score_change > 0:
-        analysis.append("Modest improvement - continue executing on current strategy.")
-    elif score_change > -5:
-        analysis.append("Slight decline - monitor closely and identify root causes.")
-    else:
-        analysis.append("Significant decline - requires immediate attention and corrective action.")
-
-    # Specific trend patterns
-    if growth_change < 0 and margin_change < 0:
-        analysis.append("WARNING: Both growth and profitability declining - urgent intervention needed.")  # noqa: E501
-    elif growth_change > 0 and margin_change > 0:
-        analysis.append("Excellent: Improving both growth and profitability simultaneously.")
-    elif growth_change > 0 and margin_change < 0:
-        analysis.append("Trading profitability for growth - ensure this is intentional and sustainable.")  # noqa: E501
-    elif growth_change < 0 and margin_change > 0:
-        analysis.append("Trading growth for profitability - ensure this is intentional and appropriate for stage.")  # noqa: E501
+        analysis.append(f"EBITDA margin {direction} by {shown(abs(margin_change), 1):.1f} points ({shown(previous_margin, 1):.1f}% → {shown(current_margin, 1):.1f}%)")  # noqa: E501
 
     return "\n".join(analysis)
 
@@ -620,11 +702,36 @@ def format_result_as_json(result: RuleOf40Result) -> str:
         JSON string representation
     """
     output = {
-        "rule_of_40_score": round(result.rule_of_40_score, 2),
-        "weighted_rule_of_40": round(result.weighted_rule_of_40, 2),
-        "revenue_growth_rate": round(result.revenue_growth_rate, 2),
-        "ebitda_margin": round(result.ebitda_margin, 2),
+        "rule_of_40_score": float(shown(result.rule_of_40_score, 2)),
+        "weighted_rule_of_40": float(shown(result.weighted_rule_of_40, 2)),
+        "revenue_growth_rate": float(shown(result.revenue_growth_rate, 2)),
+        "ebitda_margin": float(shown(result.ebitda_margin, 2)),
         "health_status": result.health_status.value,
+        "target": result.target,
+        "target_source": result.target_source,
+        "target_status": result.target_status,
+        "target_lines": [
+            {
+                "basis": line.basis,
+                "margin": _json2(line.margin),
+                "score": _json2(line.score),
+                "status": line.status,
+                "short_by": None if line.short_by is None else _json2(line.short_by),
+            }
+            for line in result.target_lines
+        ],
+        "target_notes": result.target_notes,
+        "ladder": [
+            {
+                "bar": row.bar,
+                "target": row.target,
+                "ebitda": _json2(row.ebitda),
+                "fcf": None if row.fcf is None else _json2(row.fcf),
+                "source": row.source,
+            }
+            for row in result.ladder
+        ],
+        "reference_lines": "\n".join(result.reference_lines),
         "benchmark_notes": result.benchmark_notes,
         "balance_analysis": result.balance_analysis,
         "recommendations": result.recommendations,
@@ -634,7 +741,11 @@ def format_result_as_json(result: RuleOf40Result) -> str:
         output["trend_analysis"] = result.trend_analysis
 
     if result.magic_number:
-        output["magic_number"] = result.magic_number
+        mn = dict(result.magic_number)
+        if mn["magic_number"] is not None:
+            mn["magic_number"] = float(shown(mn["magic_number"], 2))
+        del mn["interpretation"]
+        output["magic_number"] = mn
 
     return json.dumps(output, indent=2)
 
@@ -654,12 +765,61 @@ def format_result_as_markdown(result: RuleOf40Result) -> str:
     lines.append("")
     lines.append("## Key Metrics")
     lines.append("")
-    lines.append(f"- **Rule of 40 Score**: {result.rule_of_40_score:.1f}%")
-    lines.append(f"- **Weighted Rule of 40**: {result.weighted_rule_of_40:.1f}%")
-    lines.append(f"- **Revenue Growth Rate**: {result.revenue_growth_rate:.1f}%")
-    lines.append(f"- **EBITDA Margin**: {result.ebitda_margin:.1f}%")
-    lines.append(f"- **Health Status**: {result.health_status.value.upper()}")
+    lines.append(f"- **Rule of 40 Score**: {shown(result.rule_of_40_score, 1):.1f}%")
+    lines.append(f"- **Weighted Rule of 40**: {shown(result.weighted_rule_of_40, 1):.1f}% "
+                 f"({WEIGHTED_LABEL})")
+    lines.append(f"- **Revenue Growth Rate**: {shown(result.revenue_growth_rate, 1):.1f}%")
+    lines.append(f"- **EBITDA Margin**: {shown(result.ebitda_margin, 1):.1f}%")
+    if result.fcf_margin is not None:
+        lines.append(f"- **FCF Margin**: {shown(result.fcf_margin, 1):.1f}%")
     lines.append("")
+
+    lines.append("## Target")
+    lines.append("")
+    source = {"default": "default", "chosen": "your choice",
+              "setup": "set in setup"}[result.target_source]
+    lines.append(f"- **Target**: {result.target} ({source})")
+    for line in result.target_lines:
+        if line.status == "met":
+            verdict = "met"
+        elif line.status == "short":
+            verdict = f"short by {_gap_text(line.short_by)}"
+        else:
+            verdict = "not graded"
+        lines.append(f"- **{line.basis.upper()} basis**: {shown(line.score, 1):.1f} "
+                     f"against {result.target}: {verdict}")
+    lines.append(f"- **Status**: {result.target_status.replace('_', ' ').upper()}")
+    if result.target_notes:
+        for note in result.target_notes.split("\n"):
+            lines.append(f"- {note}")
+    lines.append("")
+
+    # The ladder (spec section 4): an FCF column only when fcf_margin is given
+    with_fcf = result.fcf_margin is not None
+    lines.append("## Ladder")
+    lines.append("")
+    if with_fcf:
+        lines.append("| Bar | EBITDA basis | FCF basis | Source |")
+        lines.append("|---|---|---|---|")
+    else:
+        lines.append("| Bar | EBITDA basis | Source |")
+        lines.append("|---|---|---|")
+    for row in result.ladder:
+        cells = [f"{row.bar} (target)" if row.target else str(row.bar),
+                 _ladder_cell(row.ebitda)]
+        if with_fcf:
+            cells.append(_ladder_cell(row.fcf))
+        cells.append(row.source)
+        lines.append("| " + " | ".join(cells) + " |")
+    lines.append("")
+
+    if result.reference_lines:
+        lines.append("## Reference Lines")
+        lines.append("")
+        for line in result.reference_lines:
+            label, rest = line.split(": ", 1)
+            lines.append(f"- **{label}**: {rest}")
+        lines.append("")
 
     lines.append("## Benchmark Comparison")
     lines.append("")
@@ -685,11 +845,10 @@ def format_result_as_markdown(result: RuleOf40Result) -> str:
         lines.append("")
         mn = result.magic_number
         if mn.get("magic_number") is not None:
-            lines.append(f"- **Magic Number**: {mn['magic_number']:.2f}")
+            lines.append(f"- **Magic Number**: {shown(mn['magic_number'], 2):.2f}")
         else:
             lines.append("- **Magic Number**: N/A")
         lines.append(f"- **Health**: {mn['health'].upper()}")
-        lines.append(f"- **Interpretation**: {mn['interpretation']}")
         lines.append("")
 
     lines.append("## Recommendations")
@@ -708,28 +867,42 @@ def format_result_as_markdown(result: RuleOf40Result) -> str:
 def main() -> None:
     """Command-line interface for Rule of 40 calculator.
 
-    Reads input from stdin (JSON) or prompts interactively,
-    calculates Rule of 40, and outputs results.
+    Reads JSON input from `--input <file>`, else from stdin, else asks
+    for each value with interactive prompts. Prints the report.
     """
     import argparse
 
     parser = argparse.ArgumentParser(
         description="Rule of 40 Calculator for SaaS Financial Health",
         formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="""
+        epilog=f"""
 Examples:
   # Interactive mode
   python rule_of_40.py
 
   # JSON input from stdin
-  echo '{"revenue_growth_rate": 50, "ebitda_margin": -5}' | python rule_of_40.py
+  echo '{{"revenue_growth_rate": 50, "ebitda_margin": -5}}' | python rule_of_40.py
 
   # JSON file input
   python rule_of_40.py < input.json
+  python rule_of_40.py --input input.json
+  python rule_of_40.py --input input.json --assumptions .product-finance/assumptions.json
 
   # Output formats
   python rule_of_40.py --format json
   python rule_of_40.py --format markdown
+
+Inputs beyond growth and EBITDA margin (all optional; percentages as 12.5, not 0.125):
+  target             40, 50 or 60 (default 40, or setup's with --assumptions). 40 is
+                     Feld's 2015 rule; 50 has no published benchmark; Vista (2026)
+                     calls 60 "{VISTA_SHORT}".
+  fcf_margin         Free cash flow margin, %: (operating cash flow - capital spending)
+                     / revenue x 100. Stock-based pay is not cash, so it is not subtracted.
+  months_of_revenue  Months since first revenue. 12 or less: no verdict.
+  nrr, gross_margin  Percentages, printed as reference lines, never scored.
+
+ebitda_margin is EBITDA / revenue x 100. Plain EBITDA counts stock-based pay as a
+cost; adjusted EBITDA adds it back.
         """,
     )
 
@@ -740,39 +913,76 @@ Examples:
         help="Output format (default: markdown)",
     )
 
+    parser.add_argument(
+        "--input",
+        type=Path,
+        help="Read the JSON input from this file instead of stdin",
+    )
+
+    parser.add_argument(
+        "--assumptions",
+        type=Path,
+        metavar="PATH",
+        help="setup's assumptions file; its targets.rule_of_40_target (40, 50 or 60) "
+             "is used when the input gives no target",
+    )
+
     args = parser.parse_args()
 
-    # Check if input is from stdin
-    if not sys.stdin.isatty():
-        # Read JSON from stdin
-        try:
-            input_data = json.load(sys.stdin)
-            data = RuleOf40Input(**input_data)
-        except json.JSONDecodeError as e:
-            print(f"Error: Invalid JSON input: {e}", file=sys.stderr)
-            sys.exit(1)
-        except Exception as e:
-            print(f"Error: Invalid input data: {e}", file=sys.stderr)
-            sys.exit(1)
+    # Check if input is from a file or stdin
+    stored_target: Optional[int] = None
+    if args.input is not None or not sys.stdin.isatty():
+        # Read JSON from the file, else from stdin; the input is checked first
+        data = checked_input(RuleOf40Input, read_json_input(args.input))
+        if data.target is None and args.assumptions is not None:
+            stored_target = read_stored_target(args.assumptions)
     else:
+        # The one exception to the order: the file is read before the first prompt,
+        # so the target prompt can show the stored target (ADR-011)
+        if args.assumptions is not None:
+            stored_target = read_stored_target(args.assumptions)
         # Interactive mode
         print("Rule of 40 Calculator")
         print("=" * 50)
         print()
 
         try:
-            revenue_growth_rate = float(input("Revenue growth rate (%): "))
-            ebitda_margin = float(input("EBITDA margin (%): "))
+            answers: Dict[str, Any] = {
+                "revenue_growth_rate": float(input("Revenue growth rate (%): ")),
+                "ebitda_margin": float(input("EBITDA margin (%): ")),
+            }
 
             stage_input = input(
                 "Company stage (early/growth/scale/mature, or press Enter to skip): "
             ).strip().lower()
-            company_stage = None
-            if stage_input in ("early", "growth", "scale", "mature"):
-                company_stage = GrowthStage(stage_input)
+            if stage_input:
+                answers["company_stage"] = stage_input
 
             arr_input = input("Annual Recurring Revenue ($ or press Enter to skip): ").strip()
-            arr = float(arr_input) if arr_input else None
+            if arr_input:
+                answers["arr"] = float(arr_input)
+
+            target_prompt = (
+                "Target Rule of 40 score (40, 50 or 60, or press Enter for 40): "
+                if stored_target is None else
+                "Target Rule of 40 score (40, 50 or 60, or press Enter for "
+                f"{stored_target} from setup): "
+            )
+            target_input = input(target_prompt).strip()
+            if target_input:
+                answers["target"] = float(target_input)
+            fcf_input = input("FCF margin (% or press Enter to skip): ").strip()
+            if fcf_input:
+                answers["fcf_margin"] = float(fcf_input)
+            months_input = input("Months of revenue (or press Enter to skip): ").strip()
+            if months_input:
+                answers["months_of_revenue"] = float(months_input)
+            nrr_input = input("NRR (% or press Enter to skip): ").strip()
+            if nrr_input:
+                answers["nrr"] = float(nrr_input)
+            gross_margin_input = input("Gross margin (% or press Enter to skip): ").strip()
+            if gross_margin_input:
+                answers["gross_margin"] = float(gross_margin_input)
 
             # Optional trend data
             print()
@@ -783,18 +993,22 @@ Examples:
             prev_margin_input = input(
                 "Previous period EBITDA margin (% or press Enter to skip): "
             ).strip()
+            if prev_growth_input:
+                answers["previous_period_growth"] = float(prev_growth_input)
+            if prev_margin_input:
+                answers["previous_period_margin"] = float(prev_margin_input)
 
-            previous_period_growth = float(prev_growth_input) if prev_growth_input else None
-            previous_period_margin = float(prev_margin_input) if prev_margin_input else None
-
-            data = RuleOf40Input(
-                revenue_growth_rate=revenue_growth_rate,
-                ebitda_margin=ebitda_margin,
-                company_stage=company_stage,
-                arr=arr,
-                previous_period_growth=previous_period_growth,
-                previous_period_margin=previous_period_margin,
-            )
+            # Optional Magic Number data: the spend is asked only after a net new ARR answer
+            print()
+            print("Optional: Magic Number inputs")
+            net_new_arr_input = input(
+                "Quarterly net new ARR, most recent quarter ($ or press Enter to skip): "
+            ).strip()
+            if net_new_arr_input:
+                answers["quarterly_net_new_arr"] = float(net_new_arr_input)
+                spend_input = input("Sales & Marketing spend in the prior quarter ($): ").strip()
+                if spend_input:
+                    answers["prior_quarter_sm_spend"] = float(spend_input)
         except KeyboardInterrupt:
             print("\n\nCancelled by user.")
             sys.exit(0)
@@ -802,9 +1016,11 @@ Examples:
             print(f"\nError: {e}", file=sys.stderr)
             sys.exit(1)
 
+        data = checked_input(RuleOf40Input, answers)
+
     # Calculate Rule of 40
     try:
-        result = calculate_rule_of_40(data)
+        result = calculate_rule_of_40(data, stored_target=stored_target)
     except Exception as e:
         print(f"Error calculating Rule of 40: {e}", file=sys.stderr)
         sys.exit(1)

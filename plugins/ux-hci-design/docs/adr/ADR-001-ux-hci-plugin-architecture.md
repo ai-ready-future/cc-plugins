@@ -207,13 +207,14 @@ QUICK-ACTION COMMANDS (SDLC checkpoints):
 - **Reuse.** Advanced users can start a specialist directly.
 - **Context control.** The orchestrator keeps the context across phases. The specialists do the work.
 
-**Agent structure (the design of 2026):**
+**Helper structure (STORY-371: the 8 helpers are forked skills, and the folder of the agent files is gone):**
 ```
-agents/
-  ux-orchestrator.md       → Manages full workflow, dispatches to specialists
-  ux-researcher.md         → Empathize phase expertise
-  ux-evaluator.md          → Test phase, all evaluation frameworks
-  ux-artifact-generator.md → Define/Prototype phases, generates deliverables
+skills/
+  ux-design/SKILL.md             → Manages full workflow, starts the helper skills
+  ux-researcher/SKILL.md         → Empathize phase expertise
+  ux-evaluator/SKILL.md          → Test phase, all evaluation frameworks
+  ux-artifact-generator/SKILL.md → Define phase, generates deliverables
+  (and 5 more helpers: the 3 reviewers, ux-concept-designer, ux-prototype-builder)
 ```
 
 **Trade-offs:**
@@ -553,12 +554,12 @@ Clean visual hierarchy with appropriate whitespace
 
 The original decision of 2026 stands. The port to the cc-plugins marketplace changed names and tool grants only.
 
-- **Skills.** The plugin has 10 skills. A user runs each one as `/ux-hci-design:<skill>`. The skills are `accessibility-audit`, `ai-hci-audit`, `define`, `empathize`, `ideate`, `jtbd-bridge`, `prd-bridge`, `prototype`, `ux-design`, and `ux-evaluate`.
+- **Skills.** The plugin has 13 skills. A user runs each one as `/ux-hci-design:<skill>`. The skills are `accessibility-audit`, `ai-hci-audit`, `ask`, `define`, `empathize`, `ideate`, `jtbd-bridge`, `learn`, `prd-bridge`, `prototype`, `setup`, `ux-design`, and `ux-evaluate`.
 - **Command names.** The command blocks above show the names of 2026. The skill `ux-design` replaces `/ux:design` (command: `/ux-hci-design:ux-design`). The skill `ux-evaluate` replaces the old skill `evaluate` and the commands `/ux:test` and `/ux:evaluate-heuristics`. The skills `jtbd-bridge` and `prd-bridge` replace `/ux:integrate`. The phase commands and `accessibility-audit` keep their names. The skill `ai-hci-audit` runs the AI-HCI audit alone.
 - **Skill names.** The `name:` line in the frontmatter of a skill is the folder name (for example `name: ux-design`). The plugin adds the prefix `ux-hci-design:`.
 - **Agents.** The plugin has 8 agents: `accessibility-reviewer`, `ai-hci-reviewer`, `usability-reviewer`, `ux-artifact-generator`, `ux-concept-designer`, `ux-evaluator`, `ux-prototype-builder`, and `ux-researcher`. A skill calls an agent with the name `ux-hci-design:<agent>`. The skill `ux-design` coordinates the phases and starts every agent. The original design had a separate agent that managed the phases; it is not in the plugin.
 - **Questions.** An agent cannot ask the person a question. The skill `ux-design` asks the questions with AskUserQuestion.
-- **Tool grants.** No agent can start agents, because Claude Code ignores a type list inside `Agent(...)` in an agent file. The skill `ux-design` starts the 3 reviewers, then `ux-evaluator`. Only `ux-prototype-builder` has the Skill tool.
+- **Tool grants.** No helper can start a helper: each helper names `Agent` in its `disallowed-tools`, and each helper except `ux-prototype-builder` also names `Skill`. The skill `ux-design` starts the 3 reviewers, then `ux-evaluator`. Only `ux-prototype-builder` has the Skill tool.
 - **Optional plugin.** The tailwind-plus plugin is optional and paid. It is not in this marketplace.
 
 ---
@@ -635,5 +636,9 @@ The original decision of 2026 stands. The port to the cc-plugins marketplace cha
 
 ---
 
+**Update (STORY-257, version 1.6.0):** the output of the plugin is a brain of the brain standard. The agents still write plain files to `<output_dir>`. After each phase the skill `ux-design` saves them as pages in `docs/ux-hci-design/` with `scripts/ux_graph.py`, and removes the files that it read. The skills `setup`, `learn` and `ask` work on the brain. The first save asks if git keeps the brain, because the pages can hold facts about real people.
+
 **Status:** Ready for implementation
 **Next steps:** Start Phase 1 (Foundation)
+
+2026-11-11 (STORY-371, D-1064): the 8 agents are forked helper skills in `skills/<name>/`, and their agent files are deleted.

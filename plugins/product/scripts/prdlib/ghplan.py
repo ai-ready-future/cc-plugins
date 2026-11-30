@@ -13,6 +13,7 @@ from . import UsageError, ghmodel, ghsnapshot
 from .graph import find_cycle
 from .regen import collect, read_tree, require_readable
 from .registry import TYPES, WORK_ITEMS
+from .textsafe import escape_controls
 
 # The documented GitHub limits. The probe has not run (D37), so `plan` refuses
 # a change set that goes over them instead of letting the API refuse it.
@@ -96,30 +97,67 @@ def _tree(root: Path, tree: dict | None) -> dict:
     return collect(root) if tree is None else tree
 
 
-def uses_issue_types(snapshot: dict) -> bool:
-    """An issue type belongs to an organization, and the REST call that
-    makes one needs the `admin:org` scope. A user-owned repository, and a
-    token with no such scope, both take the `type:` label path. `ghsnapshot.fetch` puts
-    `org_write` in the snapshot; a recorded snapshot that holds no such key
-    is read as a token that may write. [inferred]"""
-    return bool(snapshot.get("repo", {}).get("owner_is_org")
-                and snapshot.get("org_write", True))
+TYPE_MODES = ("labels", "issue_types")
+PROJECT_PAGE_PATH = "docs/product/roadmap/projects/PROJECT-01.md"
 
 
-def type_label(frontmatter: dict, snapshot: dict) -> str:
-    """The issue type name, or the `type:` label of a user-owned repository."""
+def _count(number: int, noun: str) -> str:
+    return f"{number} {noun}" if number == 1 else f"{number} {noun}s"
+
+
+def type_mode(tree: dict, snapshot: dict) -> str:
+    """The type form of the board: the `type_mode` of the Project page, or
+    `labels` for a repository that a user owns. No right of a token changes
+    it (STORY-351): an issue type belongs to an organization, and the
+    same bundle must give the same plan to each token and each machine."""
+    field = next(((frontmatter.get("github") or {})
+                  for _path, (bundle, frontmatter, _body) in tree.items()
+                  if bundle == "roadmap"
+                  and frontmatter.get("type") == "Project"), {})
+    value = field.get("type_mode")
+    repo = snapshot.get("repo") or {}
+    is_org = bool(repo.get("owner_is_org"))
+    if value is None and not is_org:
+        return "labels"
+    if value == "issue_types" and not is_org:
+        owner = escape_controls(str(repo.get("full", "")).split("/")[0])
+        raise UsageError(
+            f"issue types belong to an organization, and `{owner}` is a user. "
+            f"Set `type_mode: labels` in {PROJECT_PAGE_PATH}.")
+    if value in TYPE_MODES:
+        return value
+    issues = snapshot.get("issues") or []
+    labelled = sum(1 for issue in issues if any(
+        name.startswith(ghmodel.LABEL_PREFIX)
+        for name in issue.get("labels") or []))
+    typed = sum(1 for issue in issues if issue.get("type"))
+    raise UsageError(
+        f"{PROJECT_PAGE_PATH} has no valid `type_mode` in its `github` "
+        f"field. Set it to `labels` or `issue_types`. The board has "
+        f"{_count(labelled, 'issue')} with a `{ghmodel.LABEL_PREFIX}` label "
+        f"and {_count(typed, 'issue')} with an issue type: record the form "
+        f"that the board holds.")
+
+
+def uses_issue_types(mode: str) -> bool:
+    """True when the sync writes an organization issue type, not a label."""
+    return mode == "issue_types"
+
+
+def type_label(frontmatter: dict, mode: str) -> str:
+    """The issue type name, or the `type:` label of the `labels` mode."""
     name = frontmatter.get("type", "")
-    if uses_issue_types(snapshot):
+    if uses_issue_types(mode):
         return name
     return f"{ghmodel.LABEL_PREFIX}{name.lower()}"
 
 
 def stored_payload(page_id: str, frontmatter: dict, body: str,
-                   snapshot: dict, refs: dict, criteria: dict) -> dict:
+                   mode: str, refs: dict, criteria: dict) -> dict:
     """The nine push values a page holds now. `plan`, `apply`, and `pull` all
     compare against this one shape, so they build it the one way."""
     return ghmodel.push_payload(page_id, frontmatter, body,
-                                type_label(frontmatter, snapshot), refs,
+                                type_label(frontmatter, mode), refs,
                                 criteria.get(page_id, []))
 
 
@@ -132,6 +170,7 @@ def build(root: Path, snapshot: dict, keep=()) -> Plan:
     # the same pages, and a walk for each would read every file four times.
     tree, broken = read_tree(root)
     require_readable(root, broken)
+    mode = type_mode(tree, snapshot)
     plan = Plan(tree=tree)
     pages = work_items(root, tree)
     criteria = criteria_of(root, tree)
@@ -141,7 +180,8 @@ def build(root: Path, snapshot: dict, keep=()) -> Plan:
     unknown = sorted(set(keep) - set(pushed))
     if unknown:
         raise UsageError(
-            f"--keep names {', '.join(unknown)}, which has no issue in "
+            f"--keep names {escape_controls(', '.join(unknown))}, which has "
+            f"no issue in "
             f"GitHub, so there is no GitHub value to replace. Give the ID of "
             f"a page that a `DIFFERENT:` or `BOUND:` line of `github pull` "
             f"names.")
@@ -150,7 +190,7 @@ def build(root: Path, snapshot: dict, keep=()) -> Plan:
     card_changes = []
     state_changes = []
     for page_id, (frontmatter, body) in pages.items():
-        label = type_label(frontmatter, snapshot)
+        label = type_label(frontmatter, mode)
         if page_id in pushed:
             change = _update_change(page_id, frontmatter, body,
                                     pushed[page_id], label,
@@ -179,7 +219,8 @@ def build(root: Path, snapshot: dict, keep=()) -> Plan:
     # The order is the run order of `apply`: a label and an issue type exist
     # before the issue that carries them, a Project field before any value it
     # holds, and a milestone before the issue that names it.
-    plan.changes.extend(_type_changes(snapshot, used_labels))
+    type_changes = _type_changes(mode, snapshot, used_labels)
+    plan.changes.extend(type_changes)
     plan.changes.extend(_field_changes(snapshot))
     plan.changes.extend(_milestone_changes(root, snapshot, tree))
     # A card before the update of its issue: the update sets the two date
@@ -189,7 +230,38 @@ def build(root: Path, snapshot: dict, keep=()) -> Plan:
     plan.changes.extend(state_changes)
     plan.refusals.extend(_limit_refusals(pages))
     plan.refusals.extend(_graph_refusals(pages))
+    if uses_issue_types(mode):
+        _refuse_missing_type_rights(snapshot, type_changes, issue_changes,
+                                    pushed)
     return plan
+
+
+def _refuse_missing_type_rights(snapshot, type_changes, issue_changes, pushed):
+    """The `issue_types` mode needs 2 rights that a token may lack: to make
+    an issue type (an owner of the organization), and to set the type of an
+    issue (push access). GitHub drops the second with no error, so the plan
+    stops here and names the issue. A recorded snapshot with no `rights` key,
+    or an issue with no `can_type`, gives no check. [inferred]"""
+    made = [change.detail["name"] for change in type_changes
+            if change.action == "create_issue_type"]
+    if made and (snapshot.get("rights") or {}).get("org_admin") is False:
+        raise UsageError(
+            f"the organization has no issue type "
+            f"`{escape_controls(', '.join(made))}`. Making one needs an "
+            f"owner of the organization (a classic token also needs "
+            f"`admin:org`).")
+    blocked = sorted(
+        change.detail["number"] for change in issue_changes
+        if change.action == "update_issue"
+        and pushed[change.page].get("can_type") is False
+        and change.detail["type"] != ghmodel.live_type(
+            pushed[change.page], change.detail["type"]))
+    if blocked:
+        names = ", ".join(f"#{escape_controls(number)}" for number in blocked)
+        repo = escape_controls(snapshot.get("repo", {}).get("full", ""))
+        raise UsageError(
+            f"the token cannot set the issue type of {names}. It needs push "
+            f"access to `{repo}`.")
 
 
 def _page_of(target):
@@ -274,14 +346,14 @@ def _update_change(page_id, frontmatter, body, issue, label, criteria, refs,
                   reason=reason)
 
 
-def _type_changes(snapshot: dict, used_labels: set) -> list:
-    """An issue type is made on the organization, with the `admin:org`
-    scope. A repository that a user owns gets the labels type:epic,
-    type:feature, type:story, and type:task instead."""
+def _type_changes(mode: str, snapshot: dict, used_labels: set) -> list:
+    """An issue type is made on the organization, by an owner of it. The
+    `labels` mode gets the labels type:epic, type:feature, type:story, and
+    type:task instead."""
     out = []
     used = set(used_labels)
     live_labels = set(snapshot.get("labels") or [])
-    if uses_issue_types(snapshot):
+    if uses_issue_types(mode):
         live_types = set(snapshot.get("issue_types") or {})
         for name in WORK_ITEMS:
             if name not in live_types:
@@ -377,7 +449,7 @@ def _limit_refusals(pages: dict) -> list:
         parent = _page_of(frontmatter.get("parent"))
         if parent:
             counts[parent] = counts.get(parent, 0) + 1
-    return [f"{parent} has {count} children. GitHub holds "
+    return [f"{escape_controls(parent)} has {count} children. GitHub holds "
             f"{MAX_SUB_ISSUES} sub-issues for each parent. Move the extra "
             f"children under another parent."
             for parent, count in sorted(counts.items())
@@ -395,7 +467,8 @@ def _graph_refusals(pages: dict) -> list:
                  for page_id, (frontmatter, _body) in pages.items()}
         cycle = find_cycle(edges)
         if cycle:
-            out.append(f"`{name}` makes a cycle: {' -> '.join(cycle)} "
+            out.append(f"`{name}` makes a cycle: "
+                       f"{escape_controls(' -> '.join(cycle))} "
                        f"(rule {rule}). Remove one link of it.")
     parents = {page_id: _page_of(frontmatter.get("parent"))
                for page_id, (frontmatter, _body) in pages.items()}
@@ -409,7 +482,8 @@ def _graph_refusals(pages: dict) -> list:
         if depth > MAX_LEVELS:
             deep.append(page_id)
     if deep:
-        out.append(f"{', '.join(sorted(deep))} sit too deep: GitHub holds "
+        out.append(f"{escape_controls(', '.join(sorted(deep)))} sit too "
+                   f"deep: GitHub holds "
                    f"{MAX_LEVELS} levels of sub-issues. Move them under a "
                    f"parent of a higher level.")
     return out
@@ -443,7 +517,8 @@ def _state_changes(page_id, frontmatter, issue, changes, conflicts,
         cards.append(Change(
             "add_to_project", page_id,
             {"number": issue["number"], "node_id": issue["node_id"]},
-            f"issue #{issue['number']} is not on the Project"))
+            f"issue #{escape_controls(issue['number'])} is not on the "
+            f"Project"))
     if live is None:
         # A new card, or a card with no Status, holds no value to take, so
         # the bundle state is the one to send. A `take` here would leave the
@@ -460,7 +535,7 @@ def _state_changes(page_id, frontmatter, issue, changes, conflicts,
             "set_status", page_id,
             {"item_id": item.get("id"), "field": STATUS_FIELD,
              "option": ghmodel.STATUS_OPTIONS[state], "state": state},
-            f"the bundle moved {page_id} to {state}"))
+            f"the bundle moved {escape_controls(page_id)} to {state}"))
     # The open or closed state of the issue answers to the state of the page,
     # not to the verdict. A card that a person moved to Done gives `same`, and
     # the issue would then stay open for ever. `take` is the one verdict this
@@ -471,12 +546,13 @@ def _state_changes(page_id, frontmatter, issue, changes, conflicts,
                 "close_issue", page_id,
                 {"number": issue["number"], "node_id": issue["node_id"],
                  "reason": CLOSE_REASON[state]},
-                f"{page_id} is {state}"))
+                f"{escape_controls(page_id)} is {state}"))
         elif state not in CLOSE_REASON and issue.get("state") == "CLOSED":
             changes.append(Change(
                 "reopen_issue", page_id,
                 {"number": issue["number"], "node_id": issue["node_id"]},
-                f"{page_id} is {state} and the issue is closed"))
+                f"{escape_controls(page_id)} is {state} and the issue is "
+                f"closed"))
     owner = frontmatter.get("owner") or ""
     live = ghmodel.live_owner(issue)
     if owner.startswith("human:"):
@@ -494,7 +570,7 @@ def _state_changes(page_id, frontmatter, issue, changes, conflicts,
                 {"number": issue["number"], "login": login, "owner": owner,
                  "remove_logins": sorted(
                      set(issue.get("assignees") or []) - {login})},
-                f"the bundle owner of {page_id} changed"))
+                f"the bundle owner of {escape_controls(page_id)} changed"))
 
 
 def subject(change: Change) -> str:
@@ -503,8 +579,9 @@ def subject(change: Change) -> str:
     `create_issue_type` for Epic and for Story read the same line without
     it, and the user answers for each one before the apply."""
     if change.page:
-        return change.page
-    return change.detail.get("name") or change.detail.get("field") or "-"
+        return escape_controls(change.page)
+    name = change.detail.get("name") or change.detail.get("field")
+    return escape_controls(name) if name else "-"
 
 
 def render(plan: Plan, fmt: str = "text", prefix: str = "") -> str:

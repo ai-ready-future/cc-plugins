@@ -1,0 +1,110 @@
+# One factory on one machine
+
+A repository has one Plan workspace on one machine. Many sessions on that machine can use the workspace at the same time. Plan has no mode for writers on two or more machines.
+
+## Sessions and claims
+
+Each Plan command takes the file lock `plan.lock` in the Beads directory. The lock lets one command read or write the store at a time. A command waits for the lock for 120 seconds at most. `PLAN_LOCK_TIMEOUT` sets another wait in seconds. A command that cannot get the lock in that time stops with `workspace is busy` and changes nothing. Run the command again. Each `bd` child of a command holds the lock too. When a caller stops a command with no time to end it (for example, `SIGKILL` to its process group), the lock stays held until each `bd` and `git` process of that command ends. `lsof <Beads directory>/plan.lock` names those processes. The error `workspace is busy` also says this in a fixed sentence.
+
+On a store of some hundred records, one command holds the lock for 3 to 5 seconds. Thus parallel commands of 8 sessions wait in a line for about 30 seconds.
+
+A claim gives one session the right to work on one item. `claim` returns a `claim_token`. The session renews the lease with `heartbeat` and gives the item back with `release`. A second session cannot claim an item that has a live claim. After the lease ends, `expire` removes the claim.
+
+The profile stays on the machine. A worktree uses the profile of the main checkout, not a second store in the worktree.
+
+All writers use Plan. A raw `bd` write does not do the checks of Plan.
+
+## A command that stopped
+
+If a write command stops before it completes, the record keeps the mark `pending`, and each other command on the workspace stops with an error that names `recover`. Run `recover`. It completes each incomplete write and restores each native field or link that differs from the Plan data. The result lists the IDs that it repaired in `recovered`.
+
+## Backup
+
+The backup is a push of the Plan data to the ref `refs/dolt/data` of one Git remote. Plan has no backup on a schedule. It pushes after each content write.
+
+### Set the backup remote
+
+```bash
+$ uv run ${CLAUDE_PLUGIN_ROOT}/scripts/plan.py --workspace PROFILE backup --remote NAME --auto on
+```
+
+This command saves the block `"backup": {"remote": "NAME", "auto": true}` in the profile. It makes no push. `--auto off` stops the automatic push and keeps the remote. If Beads has no remote with that name, Plan adds it with the address of the Git remote `NAME` of the source root.
+
+### Automatic push
+
+With `auto` on, Plan commits and pushes after each successful write of one of these commands:
+
+- `new`, `set`, `body`, `link`, `unlink`, `assign`, and `status` with a new state
+- `migrate --apply`
+- `github configure` and `github apply`
+- `recover`, when it repairs a record
+
+No push follows `claim`, `heartbeat`, `release`, `expire`, a read command, or a replay of an earlier request. The push runs inside the store lock, because `bd` lets only 1 process use the store at a time: a push outside the lock makes the next command wait inside `bd`, past its own limit. A write and its push hold the lock for at most the lock budget, `PLAN_LOCK_TIMEOUT` minus 20 seconds (100 by default). The push gets the time that is left, at most the limit below. With less than 10 seconds left, Plan skips the push, the data stays pending, and the error starts with `push skipped: the write held the store lock`. The result of the write gets `"backup": {"pushed": true, "remote": "NAME"}`.
+
+With `auto` off, or with no backup remote, Plan makes no push and gives no warning.
+
+### A push that fails
+
+A failed push does not fail, block, or undo the write. The exit code and the result are those of the write. Plan adds `"backup": {"pushed": false, "remote": "NAME", "error": "TEXT"}` to the result and prints one warning line on stderr. The state file beside the profile (`local.backup.json` for the profile `local.json`) records `pending: true` and `last_error`.
+
+The error text has no user and password of a URL, no user and password of an address with no scheme (`root:pw@tcp(host)/db` becomes `<credentials>@tcp(host)/db`), no value of a `NAME=value` pair whose name holds `pass`, `pwd`, `secret`, `token`, `key`, `cred`, `auth`, `cookie` or `session` in any case (the value becomes `<secret>`), no token, and no absolute path: the home path becomes `~`, another path becomes `<path>`. The text of a failed `bd` command in the error line of `plan.py` has the same scrub, except that it keeps a path that is not in the home folder. At the time limit, `bd` gives no text, so the error is the cause from Plan: `push reached its time limit of N seconds` (whole seconds), the time of the last good push, and the hint `backup --timeout SECONDS`.
+
+After a failed push, Plan makes no automatic push for a pause. The pause is 60 seconds after 1 failure, and it doubles after each failure in a row, up to 1 hour (60, 120, 240, 480, 960, 1920, 3600 seconds). `PLAN_BACKUP_RETRY` sets the first pause in seconds, and `0` sets no pause. The count of failures stops at 64, so the pause stays at 1 hour and no write fails for a long outage. A good push, automatic or manual, ends the series. A content write in the pause is saved and gets `pushed: false` with an error that starts with `push skipped`, and its warning on stderr says `backup push skipped` (a failed push says `backup push failed`). The pause is necessary because the store lock is held during a push: without the pause, a remote that does not answer makes each write wait for the full time limit, and the sessions behind it stop with `workspace is busy`. A manual push has no pause.
+
+The next push, automatic after the pause or manual, sends all the data and clears `pending`. Thus no retry is necessary for the failed push. `describe` shows the state in `backup`: `remote`, `auto`, `pending`, `last_push_at`, and `last_error`. `status ID` also shows the `backup` block when the profile has one, so a stale backup is visible: `pending: true` and an old `last_push_at`.
+
+One push has a time limit of 45 seconds, which is below the 120-second wait of another session for the store lock. `PLAN_BACKUP_TIMEOUT` sets another limit in seconds. The lock budget limits it more for a long write. A push that reaches the limit is a failed push. The store lock is held during the push.
+
+### Manual push
+
+`backup` pushes one time to the backup remote of the profile. `backup --remote NAME` pushes one time to that remote and does not change the profile. The manual push also reads `refs/dolt/data` from the remote and returns that commit in `data_commit`. A failed manual push gives exit code 1. `backup --timeout SECONDS` sets the limit of this 1 push (1 to 3600 seconds), with no lock budget. Use it to send a backlog that an automatic push cannot send in its limit, because a push that stops at its limit sends nothing. Run it when the other sessions can wait: they wait up to `PLAN_LOCK_TIMEOUT`, then stop with `workspace is busy; no operation started`. A wrapper with its own time limit (for example `sofa-plan`, with `SOFA_PLAN_TIMEOUT`, 300 seconds by default) must get a limit above `SECONDS`, because a stop of the wrapper ends the push with no data sent.
+
+### Transport
+
+Plan does not force a push. It ignores the session rules `url.<base>.insteadOf` and `url.<base>.pushInsteadOf`, so the address that Beads saved stays valid. It keeps the session credentials. Beads 1.3.4 can replace `refs/heads/__dolt_remote_info__` on the remote during a push. The repository must permit the two refs. A push changes no source branch.
+
+Do not use `bd backup` for this: it writes to a folder or to DoltHub, not to the Git remote.
+
+## Restore
+
+Restore puts the data of the last backup on a machine that has no Beads directory. Records that were written after the last backup are lost.
+
+1. Clone the source repository from the remote that holds `refs/dolt/data`, so that this remote is `origin` of the clone.
+2. In the root of the clone, run `bd bootstrap --yes`. Beads clones the data from `origin` into `.beads`.
+3. Run `setup --beads-dir DIR --source-root ROOT` with a new profile path. Setup finds the workspace control in the restored data and keeps its `workspace_id`.
+4. Run `list` and `check`.
+5. Run `backup --remote NAME --auto on`, because a new profile has no `backup` block and the automatic push is off.
+
+`bd bootstrap` reads only `origin`, or the address in the Beads setting `sync.remote`. Thus a backup to a remote with another name needs that remote as `origin` of the clone for the restore.
+
+If step 3 or step 4 gives an error that names `unshare`, the backup holds data from shared mode. Run `unshare`, then run step 4 again.
+
+## Migrate from shared mode with `unshare`
+
+Plan 0.2 had a shared mode for two or more machines. Plan 0.3.0 removed it. Each command on a shared profile stops with an error that names `unshare`.
+
+Run `unshare` one time on the machine that keeps the factory:
+
+```bash
+$ uv run ${CLAUDE_PLUGIN_ROOT}/scripts/plan.py --workspace PROFILE unshare
+```
+
+`unshare` does these steps and makes no network call:
+
+1. It sets the workspace control in the store to schema 1 and removes its `sharing` block.
+2. It writes the profile as schema 1, without the `sharing` block. The remote of the `sharing` block becomes the backup remote, with the automatic push on (`backup` in `changed`).
+3. It deletes `plan-shared-attempt.json` and `plan-shared-baseline.json` from the Beads directory.
+
+It keeps `workspace_id`, `control_id`, and each Plan record. The result lists the changed parts in `changed`. A second run changes nothing and gives an empty `changed` list. If a run stops between steps, run it again.
+
+`unshare` does not delete the branch `plan-coordination` on the Git remote. Plan does not read that branch. An operator can delete it.
+
+After `unshare`, run `describe`, `list`, and `check`. The first content write then pushes the data to the backup remote. To prevent that push, run `backup --auto off` first. Stop Plan on each other machine and delete the profile there.
+
+## GitHub Projects
+
+The board is a published view of Plan. One configured GitHub account, the writer, publishes it through `gh`. Apply compares the login that `gh` uses with the configured writer and refuses a different login. Thus a session with the credentials of a person cannot publish in place of the factory account.
+
+Preview binds the source and the intended changes to a fingerprint. Apply keeps the existing bindings and records its progress. GitHub and Beads do not share a transaction: a partial publication stays partial until a checked retry completes it. After an ordinary Plan edit during a partial publication, get and accept a new preview. Apply keeps the earlier bindings and the uncertain creates while it publishes the current source. A binding intent from an older client without history evidence needs its exact before or after state; later edits to that intent stay blocked for inspection. Do not create a second issue because an earlier response was lost. A large publication runs in parts: `github apply --part` sends at most 40 writes (`--max-writes N` changes the limit), and the result says `complete: false` and `next_at` while work is left. Run it again with the same fingerprint, after `next_at`.
+
+Publication does not pull issue state, assignees, or claims into Plan. Text that a person wrote outside a managed issue section stays unchanged.

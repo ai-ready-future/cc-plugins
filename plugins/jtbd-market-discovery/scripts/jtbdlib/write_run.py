@@ -6,8 +6,10 @@ A value that a Result page holds is not written on the page of its item (spec "D
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
+import evc_inputs
 from jtbdlib import DataError, UsageError, check, logbook, regen, schema, writer
 from jtbdlib.bundle import DEFAULT_DIR, Bundle, bundle_dir, has_entry, read, ref
 from jtbdlib.ids import fold, next_id
@@ -15,12 +17,27 @@ from jtbdlib.issues import ERROR
 from jtbdlib.page import dump, ordered, write_text
 from jtbdlib.rules import RESULT_ABOUT, moved_fields
 
-SCORE_LISTS = ("top_opportunities", "scored_needs", "all_needs", "needs", "opportunities", "scores")
+# A step text that starts with its number: "7. Check ...", "7) Check ...", "7: Check ...", "Step 7: Check ..." (STORY-278).
+LEADING_STEP = re.compile(r"\s*(?:step\s*)?(\d+)\s*[.):]\s+(\S.*)", re.IGNORECASE | re.DOTALL)
+# A step text that starts with its number and has no mark after it: "7 Check ...", "Step 7 Check ..." (STORY-320).
+# A number with no mark can also be a quantity ("9 hours to check each invoice"), so the text after it must agree
+# with the title of that step.
+BARE_STEP = re.compile(r"\s*(?:step\s+)?(\d+)\s+(\S.*)", re.IGNORECASE | re.DOTALL)
+
+# The top list of p6.json. Its items come first, and an item with no rank takes its place in it as its rank.
+TOP_LIST = "top_opportunities"
+# A list of p6.json holds scores when an item has one of these fields and a need_id or a need.
+SCORE_FIELDS = ("opportunity_score", "odi_score", "importance", "satisfaction")
 
 
 def clean(text, limit=None) -> str:
     text = " ".join(str(text if text is not None else "").split())
     return text[:limit] if limit else text
+
+
+def starts(text, lead) -> bool:
+    """True when `text` starts with `lead` and `lead` ends at the end of a word of `text`."""
+    return text.startswith(lead) and not text[len(lead):len(lead) + 1].isalnum()
 
 
 def number(value):
@@ -62,6 +79,17 @@ def load_json(path, required=False):
     if not isinstance(data, dict):
         raise UsageError(f"{path} is not a JSON object")
     return data
+
+
+def survey_answers(session_dir):
+    """The number of WTP survey answers that run_phase_9.py read in this session (STORY-193), else None."""
+    data = load_json(Path(session_dir) / "wtp-results.json") if session_dir else None
+    size = section(section(data).get("validation")).get("sample_size")
+    return size if isinstance(size, int) and not isinstance(size, bool) and size > 0 else None
+
+
+def holds_survey_value(fields) -> bool:
+    return any(fields.get(name) not in (None, "", []) for name in schema.WTP_SURVEY_FIELDS)
 
 
 class Draft:
@@ -148,17 +176,31 @@ def steps_of(p2):
     return [row for row in out if row[2]]
 
 
+def scored_need(item):
+    return isinstance(item, dict) and (item.get("need_id") is not None or bool(item.get("need"))) \
+        and any(item.get(field) is not None for field in SCORE_FIELDS)
+
+
+def score_lists(p6):
+    """The names of the lists of p6 that hold scored needs: the top list first, then the others in the order of the file.
+    The writers give the full list as `scored` (STORY-288). An agent run can use another key (`all_scored_needs`,
+    `additional_high_opportunity_needs`), so each list of scored needs counts, and no key is fixed here."""
+    names = [name for name, value in p6.items() if isinstance(value, list) and any(scored_need(i) for i in value)]
+    return sorted(names, key=lambda name: name != TOP_LIST)
+
+
 def score_items(p6):
-    """Every scored need of p6, by need_id: the lists of p6 are merged."""
+    """Every scored need of p6, by need_id: the lists of p6 that hold scored needs are merged.
+    When 2 lists give a field of the same need, the value of the later list is kept."""
     merged = {}
-    for name in SCORE_LISTS:
-        for index, item in enumerate(p6.get(name) or [], 1):
-            if not isinstance(item, dict):
+    for name in score_lists(p6):
+        for index, item in enumerate(p6[name], 1):
+            if not scored_need(item):
                 continue
             key = str(item.get("need_id") or fold(item.get("need")))
             entry = merged.setdefault(key, {})
             entry.update({k: v for k, v in item.items() if v is not None})
-            if name == "top_opportunities" and "rank" not in item:
+            if name == TOP_LIST and "rank" not in item:
                 entry["rank"] = index
     return merged
 
@@ -190,6 +232,32 @@ class Build:
         self.input_run = None
         self.input_p7 = None
 
+    # ---- the assumptions of Phase 7 ---------------------------------------------------------------
+
+    def check_evc_inputs(self):
+        """Stop when p7.json, or a customer_value result, names a value as a default that is not the default (STORY-287).
+
+        It reads the p7.json of this session only, not the one of an input run.
+        """
+        p7 = self.p[7] or {}
+        assumptions, sources = p7.get("assumptions"), p7.get("assumption_sources")
+        if not isinstance(assumptions, dict):
+            return
+        wrong = ["p7.json " + line for line in evc_inputs.problems(assumptions, sources)]
+        markers = evc_inputs.markers()
+        for entry in self.result.get("results") or []:
+            if not isinstance(entry, dict) or entry.get("kind") != "customer_value":
+                continue
+            listed = [str(item) for item in entry.get("defaults") or []]
+            for name, marker in markers.items():
+                for item in listed:  # "<input> = <value> (<file>)" is the marker of a value from another file
+                    if item.split("=")[0].strip() == name and item != marker and "(" not in item:
+                        wrong.append(f"the result {entry.get('id')!r} has the marker {item!r}, but the default marker is {marker!r}")
+                if evc_inputs.source_of(sources, name) == evc_inputs.DEFAULT and marker not in listed:
+                    wrong.append(f"the result {entry.get('id')!r} has no marker {marker!r}, but p7.json has {name} as a default")
+        if wrong:
+            raise DataError("; ".join(wrong) + ". No page was written.")
+
     # ---- the run ---------------------------------------------------------------------------------
 
     def run_fields(self):
@@ -207,6 +275,7 @@ class Build:
             "plugin_version": self.result.get("plugin_version") or schema.plugin_version(),
             "ratings_source": pick(p5.get("assumption_sources"), "ratings_source") or pick(p5, "method"),
             "evc_inputs": p7.get("assumptions"), "wtp_verdict": pick(p9, "validation_result"),
+            "wtp_sample_size": survey_answers(self.session),
             "gaps": self.result.get("gaps"),
         }
         return fields, session_id or run_id
@@ -264,9 +333,20 @@ class Build:
         order = number(pick(need, "step_id", "step"))
         if order in self.steps:
             return self.steps[order]
-        text = fold(need.get("step")) if isinstance(need.get("step"), str) else None
-        for page in self.steps.values():
-            if text and fold(page.title) == text:
+        step = need.get("step") if isinstance(need.get("step"), str) else ""
+        lead = LEADING_STEP.match(step)
+        bare = None if lead else BARE_STEP.match(step)
+        texts = [fold(step)] + [fold(match.group(2)) for match in (lead, bare) if match]
+        for text in filter(None, texts):
+            for page in self.steps.values():
+                if fold(page.title) == text:
+                    return page
+        if lead and int(lead.group(1)) in self.steps:
+            return self.steps[int(lead.group(1))]
+        if bare and int(bare.group(1)) in self.steps:
+            page = self.steps[int(bare.group(1))]
+            title, rest = fold(page.title), fold(bare.group(2)).rstrip(" .\u2026")
+            if starts(title, rest) or starts(rest, title):
                 return page
         raise DataError(f"the need {need.get('need_id') or clean(need.get('need'), 40)!r} names no step of p2.json")
 
@@ -291,7 +371,7 @@ class Build:
                       "rank": number(score.get("rank")), "importance": number(score.get("importance")),
                       "satisfaction": number(score.get("satisfaction")),
                       "gap": number(pick(score, "importance_satisfaction_gap", "gap")),
-                      "opportunity_score": number(score.get("opportunity_score")),
+                      "opportunity_score": number(pick(score, "opportunity_score", "odi_score")),
                       "opportunity_category": pick(score, "category", "opportunity_category"),
                       "annual_evc": number(value.get("total_annual_evc")),
                       "evc_breakdown": breakdown if isinstance(breakdown, dict) else None}
@@ -348,8 +428,11 @@ class Build:
             if not name:
                 continue
             target = pool.get(fold(name))
-            if target is None:
+            if target is None and pool:
                 raise DataError(f"p9.json segment {name!r} has no Segment page in the run that it reads")
+            if target is None:
+                self.w.warnings.append(f"p9.json segment {name!r}: the run that it reads has no Segment page, "
+                                       "so the WtpValidation page has no segment link")
             analysis, west = section(item.get("wtp_analysis")), section(item.get("van_westendorp"))
             econ, bench = section(item.get("value_economics")), section(item.get("competitive_benchmark"))
             conf = item.get("confidence_score") if isinstance(item.get("confidence_score"), dict) else {}
@@ -361,8 +444,13 @@ class Build:
                       "annual_evc": number(econ.get("annual_evc")), "wtp_to_evc_ratio": number(econ.get("wtp_to_evc_ratio")),
                       "competitor_avg": number(bench.get("competitor_avg")), "verdict": pick(item, "verdict") or verdict}
             page = self.w.make("WtpValidation", f"Willingness to pay of {name}", f"Willingness to pay of the segment {name}, after the validation layers",
-                               fields, {"segment": target, "run": self.run_ref})
+                               fields, {"segment": target, "run": self.run_ref} if target else {"run": self.run_ref})
             self.wtp[fold(name)] = page
+        answers = survey_answers(self.session)
+        if answers and not any(holds_survey_value(page.fields) for page in self.wtp.values()):
+            raise DataError(f"wtp-results.json has {answers} survey answers, but no segment of p9.json holds a survey value "
+                            f"({', '.join(schema.WTP_SURVEY_FIELDS)}). Write the numbers of wtp-results.json into p9.json, "
+                            "then run write-run again. No page was written.")
 
     # ---- the Result pages ------------------------------------------------------------------------
 
@@ -461,21 +549,35 @@ def session_state(session_dir):
     return load_json(Path(session_dir) / "state.json") or {}
 
 
+RESULT_NAME = "result.json"
+
+
+def result_files(session_dir):
+    """The result files of a session in number order: result.json, result-2.json, result-3.json and so on."""
+    numbered = []
+    for path in Path(session_dir).glob("result*.json"):
+        tail = path.stem[len("result"):]
+        if tail == "" or (tail.startswith("-") and tail[1:].isdigit()):
+            numbered.append((int(tail[1:] or 1), path))
+    return [path for _, path in sorted(numbered)]
+
+
 def find_result_file(session_dir, state):
-    """The result file of the discover run of a session, in `results/` beside the session folder."""
-    folder = session_dir.parent / "results"
+    """The result file of the discover run of a session: the last of result.json, result-2.json, ... that matches
+    (STORY-113). A resumed run writes the next number, so the last match is the newest run of the session."""
     run_id = state.get("run_id")
-    for path in sorted(folder.glob("*.json")) if folder.is_dir() else []:
+    chosen = None
+    for path in result_files(session_dir):
         try:
             data = json.loads(path.read_text("utf-8"))
         except (OSError, json.JSONDecodeError):
             continue
-        info = (data or {}).get("run") or {}
-        if not str(data.get("command", "")).endswith(":discover"):
+        if not isinstance(data, dict) or not str(data.get("command", "")).endswith(":discover"):
             continue
+        info = data.get("run") or {}
         if (run_id and info.get("run_id") == run_id) or (not run_id and info.get("started_at") == state.get("started_at")):
-            return data
-    return None
+            chosen = data
+    return chosen
 
 
 def input_folder(session_dir, state, result):
@@ -514,8 +616,9 @@ def ensure_input(root, session_dir, state, result, actor, lines):
     if not page or not has_entry(root) or not (bundle_dir(root) / str(page).lstrip("/")).is_file():
         earlier = find_result_file(folder, input_state)
         if earlier is None:
-            raise DataError(f"no result file of the discover run {input_state.get('run_id') or folder.name} is in "
-                            f"{folder.parent.name}/results/. No page was written, because the Run page would have no Result page.")
+            raise DataError(f"no result file of the discover run {input_state.get('run_id') or folder.name} is in its "
+                            f"session folder ({folder.name}/{RESULT_NAME}). No page was written, because the Run page would "
+                            "have no Result page.")
         write_one(root, folder, earlier, actor, lines, "jtbd-market-discovery:discover")
         page = session_state(folder)["run_page"]
     return page, load_json(folder / "p7.json")
@@ -533,9 +636,12 @@ def write_one(root, session_dir, result, actor, lines, command=None):
     result = dict(result or {})
     if command and not result.get("command"):
         result["command"] = command
+    if has_entry(root):
+        writer.upgrade(root)
     w = Writer(root, actor)
     bundle = read(root) if has_entry(root) else Bundle(Path(root), w.dir, {})
     build = Build(w, session_dir, result, state, bundle)
+    build.check_evc_inputs()
     if session_dir and str(result.get("command", "")).endswith(":wtp-check"):
         build.input_run, build.input_p7 = ensure_input(root, session_dir, state, result, actor, lines)
         if build.input_run:
@@ -585,4 +691,9 @@ def run(root, session_dir, result_file, actor=None):
     mapping = write_one(root, session_dir, result, actor, lines)
     lines.append(json.dumps(mapping, indent=2, ensure_ascii=False))
     errors = [i.text() for i in check.run(root) if i.level == ERROR]
+    halt = Path(result_file).resolve()
+    if session_dir is None and not errors and halt.parent == root / ".jtbd-market-discovery":
+        # A halt before a session: the Run page holds the values of the file (STORY-113, D-083).
+        halt.unlink()
+        lines.append(f"removed {halt.relative_to(root).as_posix()}")
     return lines, errors

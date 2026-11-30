@@ -4,6 +4,46 @@ All notable changes to the pricing plugin will be documented in this file.
 
 The first heading is the version in `.claude-plugin/plugin.json`. A test checks that they agree.
 
+## 1.13.9
+
+- **fix:** The 4 agentic skills (`cost-amplifier-diagnostic`, `value-metric-tree-walk`, `pattern-selection-agentic`, `sensitivity-stress`) run their library call and write their file in a headless run in the default mode. Each skill writes an input file in `.pricing` with the Write tool and runs 1 new script (`amplifier_readout.py`, `tree_walk.py`, `pattern_selection.py`, `sensitivity_stress.py`). The script calls the library, checks the result against the Charter schema, and writes the output file. Each skill has an `allowed-tools` line with the 2 quote forms of the `Bash` rule of its script and `Edit(/.pricing/**)`, and the `tools:` line goes. Before, the 4 skills had no grant and no command for the library call, and 4 of 4 headless runs wrote no file. The 3 files of 1 project folder have 1 `engagement_id`. The `pattern-selection-agentic` text now gives the output that its schema accepts (`pattern_id`, `acv_band`, `rationale`). The `sensitivity-stress` file has the 6 keys of `S1S5Result`, and the text no longer names a schema file that does not exist. A number that is not finite in an input file gives 1 error line (STORY-325).
+- **fix:** `pricing:price` and the `new-offering-pricer` agent do the Campbell check in the run and do not call the `value-metric` skill with the Skill tool, because the `price` skill has no grant for it and the default mode refuses the call.
+- **fix:** The `agentic-pricing-strategist` agent says that each skill writes its own file, and it starts the tree walk skill again for step 3b N.5, so the script sets the confidence for the new `bounded_vs_unbounded`.
+- **feat:** `caller-grants.json` has a new list `skill_routes` (14 rules) and the README has the same list: the rules that a caller gives with `--allowedTools` so that the strategist agent route and a prompt with no slash reach each of the 4 skills in a headless run. The `grants` list of the runner route does not change.
+
+## 1.13.8
+
+- **fix:** A headless `pricing:price` run in the default mode reads no plugin file outside its skill folder. The skill gets the plugin version from the new command `result_name.py version`, and the values of `config/defaults.json` from the new command `pricing_calculator.py defaults`. `allowed-tools` of `price` has `Read(//**/agents/new-offering-pricer.md)` for the rules of the result file. A refused `version` call stops the run with `BLOCKED: result_name.py version: <reason>`. Before, the 3 reads were refused, and the run wrote no result file and used rates from the skill text. ADR-001 of the plugin says that only the command-line entry of the calculator reads the config file. The new test `test_plugin_file_read.py` lists each plugin file that a skill names outside its folder, and the 4 agentic skills hold an entry with a reason until STORY-325 (STORY-321).
+
+## 1.13.7
+
+- **fix:** The skills `audit`, `package` and `value-metric` have 2 `Bash` rules for `brain_read.py` (the path in double quotes, and with no quotes), and their procedure files say how to write the call: `<git root>` from `git rev-parse --show-toplevel` run on its own, and 1 command with no `$(...)`, shell variable, pipe or second command. Each of the 3 skills names the plugin root in a line of its `SKILL.md`. Before, each standalone run had 2 refused `brain_read.py` calls and went on with no jtbd or competitor data. `value-metric/SKILL.md` names `brain_read.py outcomes`, the call that its procedure file runs (STORY-290).
+
+## 1.13.6
+
+- **fix:** The skills `audit`, `package`, `price` and `value-metric` name their procedure file as `${CLAUDE_SKILL_DIR}/<file>` and have a `Read` grant for that one file. Before, a run with `claude -p` in the default mode refused the `Read` of the procedure file, and the skill went on with no procedure file (STORY-280).
+
+## 1.13.5
+
+- Each skill names each script that it runs in its Bash grant (`scripts/<file> *`). Before, the grant `scripts/*` also permitted `uv run` of a file outside the scripts folder through a path with `..`, also a file of the project (STORY-283).
+
+## 1.13.4
+
+- `probe-plugin.sh` finds another plugin in the Claude config folder: `$CLAUDE_CONFIG_DIR` when it is set, else `~/.claude`. Before, a session with the variable set found no install of another plugin, and the step that needed it gave no result and no error (STORY-281).
+
+## 1.13.3
+
+- The skills `audit`, `package` and `value-metric` have the grant `Edit(/.pricing/**)`, because each of them writes a file in the output folder. The test `tests/unit/test_output_grant.py` now looks for the path `.pricing/` in each skill, and not for the word `Write` (STORY-168, found in the review of PR 1103).
+
+## 1.13.2
+
+- The file `caller-grants.json` and a block in the README name the grants that the session which dispatches `price-runner` must give: the 3 scripts, the output folder, the plugin files, and the answers file. `tests/unit/test_caller_grants.py` checks the list (STORY-168).
+- The `price` skill has the grant `Edit(/.pricing/**)`, so a run can write its output folder.
+
+## 1.13.1
+
+- The plugin finder does not take a plugin from the `.claude/plugins/` folder of the project (STORY-202).
+
 ## 1.13.0
 
 - Pricing reads the jtbd graph and the competitive-intelligence graph. The new script `scripts/brain_read.py` has the operations `wtp`, `outcomes`, `moats` and `status`. It calls the save script of the writer plugin and reads the JSON that it prints. It reads no page file, and it never runs a save script that the opened project holds. A writer plugin that is installed only in the project folder (`.claude/plugins/<name>`) is not found (STORY-90, ADR-011).

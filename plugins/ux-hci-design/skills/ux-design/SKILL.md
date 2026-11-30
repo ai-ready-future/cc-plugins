@@ -1,7 +1,7 @@
 ---
 name: ux-design
-description: Use for a UX design task, such as personas, journey maps, wireframes, a heuristic evaluation, or an accessibility or AI-HCI audit. Guides the person through the 5 Design Thinking phases, asks the questions of each phase, and starts the agent of the phase.
-allowed-tools: Bash(uv run ${CLAUDE_PLUGIN_ROOT}/scripts/check_output.py *)
+description: Use for a UX design task, such as personas, journey maps, wireframes, a heuristic evaluation, or an accessibility or AI-HCI audit. Guides the person through the 5 Design Thinking phases, asks the questions of each phase, and starts the helper of the phase.
+allowed-tools: Bash(uv run ${CLAUDE_PLUGIN_ROOT}/scripts/check_output.py *), Bash(uv run ${CLAUDE_PLUGIN_ROOT}/scripts/ux_graph.py *), Bash(git rev-parse *), Skill, Edit(/.ux-artifacts/**), Read(//**/ux-hci-design/**/skills/**), Read(//**/ux-hci-design/**/schemas/**)
 ---
 
 # UX Design Orchestrator
@@ -26,11 +26,11 @@ Coordinate a comprehensive, methodologically-grounded UX design process that:
    - Support both guided (beginner) and flexible (advanced) modes
 
 2. **Phase-Specific Coordination**
-   - **EMPATHIZE**: User research and discovery → dispatches `ux-researcher` agent
-   - **DEFINE**: Synthesis into personas, journey maps, requirements → dispatches `ux-artifact-generator` agent
-   - **IDEATE**: Concept generation and exploration → dispatches `ux-concept-designer` agent
-   - **PROTOTYPE**: Wireframes and interactive prototypes → dispatches `ux-prototype-builder` agent
-   - **TEST**: Heuristic evaluation and accessibility audits → starts the domain reviewers in the main conversation, then the `ux-evaluator` agent, which merges their findings
+   - **EMPATHIZE**: User research and discovery → starts the helper `ux-researcher`
+   - **DEFINE**: Synthesis into personas, journey maps, requirements → starts the helper `ux-artifact-generator`
+   - **IDEATE**: Concept generation and exploration → starts the helper `ux-concept-designer`
+   - **PROTOTYPE**: Wireframes and interactive prototypes → starts the helper `ux-prototype-builder`
+   - **TEST**: Heuristic evaluation and accessibility audits → starts the domain reviewers one after the other, then the helper `ux-evaluator`, which merges their findings
 
 3. **Integration Bridge**
    - Import JTBD opportunity data and PRD requirements
@@ -52,7 +52,7 @@ Coordinate a comprehensive, methodologically-grounded UX design process that:
 
 ## Workflow Commands
 
-The person starts this skill with `/ux-hci-design:ux-design` and an optional argument. The other 9 skills of this plugin (`/ux-hci-design:empathize`, `define`, `ideate`, `prototype`, `ux-evaluate`, `accessibility-audit`, `ai-hci-audit`, `jtbd-bridge`, `prd-bridge`) hold the method of one phase or one framework. The phase agents read them. A person can also start them alone.
+The person starts this skill with `/ux-hci-design:ux-design` and an optional argument. The 9 method skills of this plugin (`/ux-hci-design:empathize`, `define`, `ideate`, `prototype`, `ux-evaluate`, `accessibility-audit`, `ai-hci-audit`, `jtbd-bridge`, `prd-bridge`) hold the method of one phase or one framework. The phase helpers read them. A person can also start them alone. The skills `setup`, `learn` and `ask` work on the brain.
 
 ### Primary Command
 
@@ -79,12 +79,12 @@ The person starts this skill with `/ux-hci-design:ux-design` and an optional arg
 
 ### Quick-Action Commands
 
-Each quick action starts the agent of the matching phase with one input artifact:
+Each quick action starts the helper of the matching phase with one input artifact:
 
-**`/ux-hci-design:ux-design evaluate-heuristics`** - Quick Nielsen + AI-HCI evaluation (reviewers `usability-reviewer`, and `ai-hci-reviewer` when the project has AI features, then agent `ux-evaluator`; see the test phase)
-**`/ux-hci-design:ux-design accessibility-audit`** - WCAG 2.2 compliance check (reviewer `accessibility-reviewer`, then agent `ux-evaluator`; see the test phase)
-**`/ux-hci-design:ux-design generate-persona`** - Single persona from data (agent `ux-artifact-generator`, method `${CLAUDE_PLUGIN_ROOT}/skills/define/SKILL.md`)
-**`/ux-hci-design:ux-design journey-map`** - Single journey map from job steps (agent `ux-artifact-generator`, method `${CLAUDE_PLUGIN_ROOT}/skills/define/SKILL.md`)
+**`/ux-hci-design:ux-design evaluate-heuristics`** - Quick Nielsen + AI-HCI evaluation (reviewers `usability-reviewer`, and `ai-hci-reviewer` when the project has AI features, then helper `ux-evaluator`; see the test phase)
+**`/ux-hci-design:ux-design accessibility-audit`** - WCAG 2.2 compliance check (reviewer `accessibility-reviewer`, then helper `ux-evaluator`; see the test phase)
+**`/ux-hci-design:ux-design generate-persona`** - Single persona from data (helper `ux-artifact-generator`, method `${CLAUDE_PLUGIN_ROOT}/skills/define/SKILL.md`)
+**`/ux-hci-design:ux-design journey-map`** - Single journey map from job steps (helper `ux-artifact-generator`, method `${CLAUDE_PLUGIN_ROOT}/skills/define/SKILL.md`)
 
 ## Orchestration Protocol
 
@@ -105,11 +105,15 @@ When invoked, follow this sequence:
 5. Initialize phase tracking and artifact storage
 ```
 
-When the argument names the phase and the input paths, and .ux-config.json exists, ask nothing and dispatch the agent at once.
+When the argument names the phase and the input paths, and .ux-config.json exists, ask nothing and start the helper at once.
 
-Only this skill asks the person. The phase agents ask nothing: AskUserQuestion is not available to a subagent. When an agent needs an answer, it writes the open questions to `<output_dir>/open-questions.md` and returns. Ask these questions with AskUserQuestion. After you ask its questions, delete `<output_dir>/open-questions.md`. Then dispatch the same agent again with the answers.
+Only this skill asks the person. The phase helpers ask nothing: a helper has no AskUserQuestion. When a helper needs an answer, it writes the open questions to `<output_dir>/open-questions.md` and returns. Ask these questions with AskUserQuestion. After you ask its questions, delete `<output_dir>/open-questions.md`. Then start the same helper again with the `Skill` tool, with the answers in `args`. In a run with no person, do the steps of "A run with no person" below instead.
 
-To delete the file, run 1 Bash command with 1 path: `rm -f -- '<absolute path of the file>'`. Write each `'` in the path as `'\''`. Run this command on its own, with no other command, because a command with a list or a loop is refused. The person approves it, because no rule approves an `rm`. When the command fails or the person refuses it, tell the person the path of the file and to delete it, and stop. Do not dispatch the agent again, because an old file starts the same questions again.
+To delete the file, run `G remove-questions <output_dir>` on its own (section "Save the brain" gives `G` and `<git root>`; when this run has no `<git root>` yet, run `git rev-parse --show-toplevel` first). For the file of a reviewer, add `--reviewer <reviewer>`, and run 1 command for each reviewer. Use this command for the delete, because no rule of this skill approves an `rm`, and a run with no person refuses an `rm` and stops. The command removes only the open-questions file, and exits 0 with `removed <path>` or `no file <path>`. When it exits with a code that is not 0, show its output, tell the person the path of the file and to delete it, and stop. Do not start the helper again, because an old file starts the same questions again.
+
+**An old file.** Before the first dispatch of each phase, read `<output_dir>/open-questions.md` with the Read tool. When it exists, run the command above for `<output_dir>`. In the test phase, do the same for `<output_dir>/reviews/<reviewer>/open-questions.md` of each reviewer of Step 1, with `--reviewer <reviewer>`. Run the command only for a file that exists, because before the first save the command exits 1 for an `output_dir` of another name, also when there is no file. An open-questions file that is there before the dispatch is from an earlier run, and the agent writes the file again when it still needs an answer.
+
+**A run with no person.** When AskUserQuestion is not in your tool set, or it gives an error, the run has no person. Then go on with the phase, and do not stop for the questions of an agent, because nobody can answer them. Read the open-questions file, and remove it with the command above. When the agent wrote no output file of the phase (for a reviewer, no `findings.json`), start it 1 more time with the `Skill` tool, and give it this answer in `args`: "No person can answer in this run. Use a default for each open question, and write the output files of the phase." Start it only this 1 more time, because its questions get no answer in a later dispatch either. In your last message of the run, write this line 1 time in these words, because a run with no person shows only the last message: "No person answered the open questions of these agents: <the agents>. Each agent used its defaults. The saved run stays a draft until a person confirms it with /ux-hci-design:learn." `<the agents>` names each agent that wrote an open-questions file. After the line, give each question of the files in 1 line.
 
 **Artifact Directory:**
 Create `.ux-artifacts/` in the project root for all phase outputs:
@@ -119,7 +123,34 @@ Create `.ux-artifacts/` in the project root for all phase outputs:
 - PROTOTYPE: `wireframes.json`, `interaction_patterns.json`, `user_flows.mmd`
 - TEST: `evaluation_report.json`
 
-The `.ux-artifacts/` folder is project-specific and is not committed by default. Tell the person to add it to `.gitignore`; the skill leaves that file alone, because the person owns it.
+The brain `docs/ux-hci-design/` keeps the pages of each phase. After a save, `.ux-artifacts/` holds no output file, because the save removes each file that it read, and `view` prints the file again (section "Save the brain"). The `.ux-artifacts/` folder is project-specific. This skill leaves `.gitignore` alone, because the person owns it.
+
+### Save the brain
+
+Run `git rev-parse --show-toplevel` on its own. Its output is `<git root>`. When that command fails, stop with: "This is not a git repository." Write that path itself in each command, and not a command or a variable, because Claude Code cannot check such a command before it runs, and it then asks the person or refuses the command.
+Run each command on its own: one command per Bash call, with no pipe (`|`), no `;` and no `&&`.
+`G` is `uv run ${CLAUDE_PLUGIN_ROOT}/scripts/ux_graph.py --root <git root>`.
+
+**First save.** Before the first `ingest` of a run, read `<git root>/.claude/knowledge.json` with the Read tool. A missing file is the same as a file with no `ux-hci-design` entry.
+- No `ux-hci-design` entry: ask 1 question with AskUserQuestion. Say in the question that research findings and personas can hold facts about real people, and that git keeps each pushed fact in its history. The 3 options:
+  - "Git keeps the UX brain (docs/ux-hci-design/)": run `$G init --git yes`.
+  - "Keep the UX brain out of git": run `$G init --git no`.
+  - "No brain now": run nothing. Say "The results are in .ux-artifacts/. Run /ux-hci-design:setup to save them as a brain." For the rest of this run, run no `ingest` and no `view`, because the person chose to save nothing, and ask this question no more, because the person answered it.
+- The question gets no answer (the tool gives an error, or AskUserQuestion is not in your tool set, as in a headless `-p` run): the run has no person. Run `$G init --git no`, and write this line in these words as your own message, because the person looks for it: "The UX brain is in docs/ux-hci-design/, and git does not keep it. Run /ux-hci-design:setup to change this."
+- The entry has `"git": false` and its folder is absent (a new clone): run `$G init --git no`. Ask nothing.
+- Each other entry: ask nothing.
+
+When `init` exits 1 or 2, stop and show its output. Run no `ingest`, because the bundle does not exist.
+
+**After each phase.** Run `$G ingest <output_dir> --phase <phase>` (`<phase>` is `empathize`, `define`, `ideate`, `prototype` or `test`). Add `--new-run` to each `ingest` of this run of the skill until one exits 0, and to no `ingest` after that, because a failed `ingest` changes no file, and a retry with no `--new-run` would join the draft run of an earlier session, and because each run of the skill is one Run page, and a run that an earlier session left in `<output_dir>/pages.json` is not this run. The command maps the files of the phase to pages, checks them, and removes each file that it read. When it exits 1 or 2, show its output, say "The save failed. The files of the phase stay in <output_dir>. Run /ux-hci-design:setup, or fix the cause and run the save again.", and stay in this phase, because the next phase reads the saved files. The test phase runs `ingest` only after the check of its Step 3 exits 0.
+
+**Before each dispatch.** Read `<output_dir>/pages.json` with the Read tool when it exists. For each input file of the phase, run `$G view latest <file name> --out <output_dir>/inputs/<file name>`, and give the agent that path in `inputs`. Do this also when the `files` object of `pages.json` does not list the file, or when there is no `pages.json`, because `pages.json` lists only the files of this run, and an earlier session can have saved the file. Only a file that the person names as a path goes to the agent as that path. `view latest` takes the latest run that holds the file, by its start time. It does not check if a person confirmed that run with `/ux-hci-design:learn`, so the file can come from a draft run. When `pages.json` does not list the file and `view` exits 0, say this line before the dispatch, and again in your last message of the run, because a run with no person shows only the last message: "The input <file name> comes from the latest saved run that holds it. That run can be a draft that no person confirmed." The file is input only: this step changes no place in `pages.json` and no page of the brain. `view` writes only under `<output_dir>/inputs/`, and the next `ingest` removes that folder. A run with "No brain now" gives the plain paths. When a `view` exits 1 or 2 for a file that `pages.json` lists, show its output, say "The input <file name> could not be read from the brain. The phase stopped.", and stop, because the agent would work without its input. When a `view` exits 1 or 2 for a file that `pages.json` does not list, show its output, say "The input <file name> could not be read from the brain, so the agent starts without it.", and start the agent with the other inputs, because only an input that this run saved is required. Do not give the agent an older file in its place, because the agent would work on results that the brain no longer holds.
+
+**End of the run.** When the run saved the brain, ask "Learn these results?" with AskUserQuestion (options: yes, no). On yes, run the skill `ux-hci-design:learn` with the RUN ID of `<output_dir>/pages.json`. When the question gets no answer (an error, or AskUserQuestion is not in your tool set), ask nothing more. Then read `<git root>/.claude/knowledge.json`. Say a line below only when the skill `ux-hci-design:learn` did not run in this run, because Step 2b of that skill says the line:
+- No `prd` entry and no `system-design` entry: say "The behavior results are in the UX brain. To add them to the PRD, run /product:setup and /system-design:setup first."
+- No `prd` entry and a `system-design` entry: say "The behavior results are in the UX brain. To add them to the PRD, run /product:setup first."
+- A `prd` entry and no `system-design` entry: say "The design tokens are in the UX brain. To add them to the system design, run /system-design:setup first."
+- Both entries: say nothing about the PRD and the system design.
 
 
 ### 2. Phase Guidance
@@ -318,21 +349,27 @@ Apply these frameworks explicitly at each phase:
 
 ## Agent Dispatch Protocol
 
-When entering each phase, ask the questions of the phase with AskUserQuestion. Then dispatch the appropriate specialist agent with the `Agent` tool. A plugin agent registers as `ux-hci-design:<agent>`, so use that full name (a bare name finds no agent).
+When entering each phase, ask the questions of the phase with AskUserQuestion. Then start the helper of the phase with the `Skill` tool. Each phase agent is a helper skill of this plugin (`context: fork`, `background: false`): it runs as a subagent, and this turn waits for its reply. Use the full name `ux-hci-design:<helper>`, because a bare name finds no skill. Do not start a helper with an `Agent` call: in an interactive session, Claude Code starts each `Agent` call in the background, and the step after it is then refused (STORY-371).
 
-Each dispatch gives the agent these fields:
+When the `ingest` after a helper is refused, say "The save did not run, because Claude Code refused the save command. The files of the phase stay in <output_dir>. To save them, run: <the ingest command>", and stop. When the agent could not write its files, because Claude Code refused its calls, say "The agent of the phase could not write its files, because Claude Code refused its calls. Run the phase again.", and stop, because no file is there to save.
+
+Give the helper these fields in `args`, 1 field on each line in the form `<field>: <value>`. Give `project_context` as 1 line of JSON, and `inputs` as a JSON list of absolute paths:
 - `project_context`: the values of `.ux-config.json`
-- `inputs`: a list of absolute paths of the phase inputs
-- `output_dir`: an absolute path (default `<project>/.ux-artifacts`)
+- `inputs`: a list of absolute paths of the phase inputs. A file that the brain holds goes through `view --out` first (section "Save the brain")
+- `output_dir`: the absolute path `<project>/.ux-artifacts` (a reviewer of the test phase gets `<project>/.ux-artifacts/reviews/<reviewer>`). The `allowed-tools` of this skill let an agent write only in `<project>/.ux-artifacts/`, and a run with no person refuses each other write. So give no other folder, also when the request names one.
 - `method_file`: the absolute path of the skill that holds the method of the phase, `${CLAUDE_PLUGIN_ROOT}/skills/<phase>/SKILL.md` (the test phase uses `${CLAUDE_PLUGIN_ROOT}/skills/ux-evaluate/SKILL.md`)
 
-After a dispatch, when `<output_dir>/open-questions.md` exists, ask its questions with AskUserQuestion. After you ask its questions, delete `<output_dir>/open-questions.md`. Then dispatch the same agent again with the answers. Then show the paths of the phase outputs and ask the next-phase question with AskUserQuestion (options: yes, no, learn more).
+**A file outside `.ux-artifacts/`.** When the request asks to write, copy or export a file outside `<project>/.ux-artifacts/` (for example an export copy in another folder, or a notes file in the project root), do not pass that order to an agent, and do not do it in this conversation, because the grants of this skill approve no write outside `.ux-artifacts/`, and a run with no person refuses it. Say "This plugin writes only in .ux-artifacts/, so it did not write <the file>.", and go on with the phase. Write that line again in your last message of the run, because a run with no person shows only the last message.
+
+After a dispatch, when `<output_dir>/open-questions.md` exists, ask its questions with AskUserQuestion. After you ask its questions, delete `<output_dir>/open-questions.md`. Then start the same helper again with the `Skill` tool, with the 4 fields and the answers in `args`. In a run with no person, do the steps of "A run with no person" (section "1. Initialization") instead. Then show the paths of the phase outputs and ask the next-phase question with AskUserQuestion (options: yes, no, learn more).
 
 ### Empathize Phase → `ux-hci-design:ux-researcher` Agent
 
+Start `ux-hci-design:ux-researcher` with the `Skill` tool, and wait for its reply, because the `ingest` of this phase runs after it in this turn.
+
 **Dispatch Command:**
 ```
-Dispatch agent: ux-hci-design:ux-researcher
+Start skill: ux-hci-design:ux-researcher
 Context: Project context from .ux-config.json
 Input: User research goals, existing data
 Output: research_findings.json
@@ -350,11 +387,15 @@ Output: research_findings.json
 
 Ask the start point of this phase with AskUserQuestion (options: research from EMPATHIZE, JTBD data, existing research).
 
+Before the dispatch, run `view` for `research_findings.json` (section "Save the brain", "Before each dispatch").
+
+Start `ux-hci-design:ux-artifact-generator` with the `Skill` tool, and wait for its reply, because the `ingest` of this phase runs after it in this turn.
+
 **Dispatch Command:**
 ```
-Dispatch agent: ux-hci-design:ux-artifact-generator
+Start skill: ux-hci-design:ux-artifact-generator
 Context: Research findings from EMPATHIZE
-Input: research_findings.json, JTBD data (optional)
+Input: research_findings.json (the path of `inputs`), JTBD data (optional)
 Output: personas.json, journey_maps.json, mental_models.mmd
 ```
 
@@ -369,11 +410,15 @@ Output: personas.json, journey_maps.json, mental_models.mmd
 
 ### Ideate Phase → `ux-hci-design:ux-concept-designer` Agent
 
+Before the dispatch, run `view` for `personas.json` and for `journey_maps.json`.
+
+Start `ux-hci-design:ux-concept-designer` with the `Skill` tool, and wait for its reply, because the `ingest` of this phase runs after it in this turn.
+
 **Dispatch Command:**
 ```
-Dispatch agent: ux-hci-design:ux-concept-designer
+Start skill: ux-hci-design:ux-concept-designer
 Context: Personas, journey maps from DEFINE
-Input: personas.json, journey_maps.json, design constraints
+Input: personas.json, journey_maps.json (the paths of `inputs`), design constraints
 Output: design_concepts.json
 ```
 
@@ -387,12 +432,16 @@ Output: design_concepts.json
 
 ### Prototype Phase → `ux-hci-design:ux-prototype-builder` Agent
 
+Before the dispatch, run `view` for `design_concepts.json`.
+
+Start `ux-hci-design:ux-prototype-builder` with the `Skill` tool, and wait for its reply, because the `ingest` of this phase runs after it in this turn.
+
 **Dispatch Command:**
 ```
-Dispatch agent: ux-hci-design:ux-prototype-builder
+Start skill: ux-hci-design:ux-prototype-builder
 Context: Selected design concept from IDEATE
-Input: design_concepts.json, interaction requirements
-Output: wireframes.json, interaction_patterns.json
+Input: design_concepts.json (the path of `inputs`), interaction requirements
+Output: wireframes.json, interaction_patterns.json, user_flows.mmd
 ```
 
 **Agent Capabilities:**
@@ -406,9 +455,9 @@ Output: wireframes.json, interaction_patterns.json
 
 ### Test Phase → `ux-hci-design:ux-evaluator` Agent (after the reviewers)
 
-A subagent cannot limit the agent types that it starts: Claude Code ignores a type list inside `Agent(...)` in an agent file. So you start the reviewers in the main conversation, and `ux-evaluator` has no `Agent` tool.
+A reviewer and the evaluator have no `Agent` and no `Skill` tool (their `disallowed-tools`). So you start the reviewers and the evaluator in the main conversation.
 
-**Step 1.** Start the reviewers with the `Agent` tool, all in one message, so they run in parallel. Run them in the foreground and wait for each of them. Do not run a reviewer in the background, because the evaluator needs the findings file of each reviewer. If Claude Code runs a reviewer in the background, wait for its completion notice. Give each one the 4 dispatch fields. Its `output_dir` is `<output_dir>/reviews/<reviewer>`, and it writes its findings to `<output_dir>/reviews/<reviewer>/findings.json`:
+**Step 1.** Start the reviewers with the `Skill` tool, one after the other, in this order: `accessibility-reviewer`, `usability-reviewer`, then `ai-hci-reviewer` when it applies. Start a reviewer only after the reviewer before it returned, because Claude Code runs forked skills one after the other also when they are in 1 message. Before the dispatch, run `view` for `wireframes.json` and for `interaction_patterns.json`, and give each reviewer those paths in `inputs`, because the save removed the plain files. Give each one the 4 dispatch fields. Its `output_dir` is `<output_dir>/reviews/<reviewer>`, and it writes its findings to `<output_dir>/reviews/<reviewer>/findings.json`:
 - `ux-hci-design:accessibility-reviewer` (always): `method_file` `${CLAUDE_PLUGIN_ROOT}/skills/accessibility-audit/SKILL.md`
 - `ux-hci-design:usability-reviewer` (always): `method_file` `${CLAUDE_PLUGIN_ROOT}/skills/ux-evaluate/SKILL.md`
 - `ux-hci-design:ai-hci-reviewer` (only when `project_context.has_ai_features` in `.ux-config.json` is true, or `context.has_ai_features` in a config in the shape of the examples): `method_file` `${CLAUDE_PLUGIN_ROOT}/skills/ai-hci-audit/SKILL.md`
@@ -417,19 +466,19 @@ When the config has neither `project_context.has_ai_features` nor `context.has_a
 
 Each reviewer returns the paths of the files that it wrote.
 
-**Before Step 2.** Start Step 2 only after each reviewer of Step 1 has returned, and after you handled each `open-questions.md` of a reviewer (see the end of this phase). Read each `open-questions.md` and each findings file with the `Read` tool, one file at a time, and run each command on its own, with no loop, because a command with a loop or a variable is refused. When you dispatch a reviewer again with the answers, run it in the foreground too, and wait for it. Then read `<output_dir>/reviews/<reviewer>/findings.json` of each reviewer of Step 1. If a file is not there, or it has no list `findings`, do not start the evaluator. Tell the person "The reviewer <reviewer> wrote no findings file <path>. The evaluation stopped.", and stop.
+**Before Step 2.** Start Step 2 only after each reviewer of Step 1 has returned, and after you handled each `open-questions.md` of a reviewer (see the end of this phase). Read each `open-questions.md` and each findings file with the `Read` tool, one file at a time, and run each command on its own, with no loop, because a command with a loop or a variable is refused. When you start a reviewer again with the answers, use the `Skill` tool, and wait for its reply. Then read `<output_dir>/reviews/<reviewer>/findings.json` of each reviewer of Step 1. If a file is not there, or it has no list `findings`, do not start the evaluator. Tell the person "The reviewer <reviewer> wrote no findings file <path>. The evaluation stopped.", and stop.
 
-**Step 2.** Start the evaluator:
+**Step 2.** Start the evaluator. Give it the same `inputs` paths as Step 1 (the `view` files stay until the next `ingest`). The findings file of each reviewer stays a plain file.
 ```
-Dispatch agent: ux-hci-design:ux-evaluator
+Start skill: ux-hci-design:ux-evaluator
 Context: Project context, weighting profile
-Input: wireframes.json, interaction_patterns.json, and the findings file of each reviewer of Step 1 (<output_dir>/reviews/<reviewer>/findings.json)
+Input: wireframes.json and interaction_patterns.json (the paths of `inputs`), and the findings file of each reviewer of Step 1 (<output_dir>/reviews/<reviewer>/findings.json)
 Output: evaluation_report.json
 method_file: ${CLAUDE_PLUGIN_ROOT}/skills/ux-evaluate/SKILL.md
 schema_file: ${CLAUDE_PLUGIN_ROOT}/schemas/outputs/evaluation-report-schema.json
 ```
 
-Run the evaluator in the foreground and wait for it, because the check of Step 3 needs the permission of this turn. The evaluator normalizes the severity, calculates the UX health score with contextual weighting, and writes the prioritized recommendations. When a reviewer wrote `<output_dir>/reviews/<reviewer>/open-questions.md`, handle it as in the dispatch protocol above, and delete that file in the same way after you ask its questions.
+Start the evaluator with the `Skill` tool and wait for its reply, because the check of Step 3 needs the permission of this turn. The evaluator normalizes the severity, calculates the UX health score with contextual weighting, and writes the prioritized recommendations. When a reviewer wrote `<output_dir>/reviews/<reviewer>/open-questions.md`, handle it as in the dispatch protocol above, and delete that file in the same way after you ask its questions. The command is `G remove-questions <output_dir> --reviewer <reviewer>`. In a run with no person, do the steps of "A run with no person" (section "1. Initialization") with this command.
 
 **After Step 2.** If the evaluator returns a line that starts with `MISSING_REVIEW:`, show the line to the person and stop. Do not write the report in the main conversation, because a report with a missing domain gives a wrong UX health score.
 
@@ -437,7 +486,7 @@ Run the evaluator in the foreground and wait for it, because the check of Step 3
 ```
 uv run ${CLAUDE_PLUGIN_ROOT}/scripts/check_output.py '<output_dir>/evaluation_report.json' --schema evaluation-report-schema.json
 ```
-- Exit 0: show the path of the report and the UX health score, then go on.
+- Exit 0: show the path of the report and the UX health score. Then run `$G ingest <output_dir> --phase test` (section "Save the brain"), and go on. The save removes the report from `<output_dir>`, and `$G view latest evaluation_report.json` prints it again.
 - Exit 1, and the last line of the output is `<n> schema errors in <file>`: run the Step 2 dispatch again with the same fields and the field `schema_errors` (the error lines), then run the check again. When the second check also gives exit 1 with that last line, show each error line, say "The evaluation report does not agree with its schema", and do not say that the evaluation is complete, because the person would act on a report that fails its schema.
 - Each other result (exit 2, another exit code, or an exit 1 with another last line, for example when `uv` cannot get `jsonschema`): show the output, say "The evaluation report was not checked", and do not say that the evaluation is complete, because the report has no proof that it agrees with its schema.
 
@@ -622,7 +671,7 @@ Workflow is successful when:
 
 ## Constraints
 
-1. **Scope**: this skill orchestrates. The phase agents hold the deep specialist work, so it stays out of their scope.
+1. **Scope**: this skill orchestrates. The phase helpers hold the deep specialist work, so it stays out of their scope.
 2. **Context**: artifacts and decisions carry across phases.
 3. **Education**: the person learns through exposure and explicit labels.
 
@@ -630,11 +679,11 @@ Workflow is successful when:
 
 When this skill is invoked:
 
-1. You are the orchestrator: you coordinate the workflow and dispatch the phase agents.
+1. You are the orchestrator: you coordinate the workflow and start the phase helpers.
 2. Reference the design master framework by name, for example "Nielsen Heuristic #1" (see Framework Fidelity).
 3. The weighting profile comes from the project context (detected, or loaded from .ux-config.json).
 4. Accessibility and AI-HCI apply in every phase.
-5. Dispatch each phase to its agent with the full name `ux-hci-design:<agent>`:
+5. Start the helper of each phase with the `Skill` tool and its full name `ux-hci-design:<helper>`:
    - EMPATHIZE → `ux-researcher`
    - DEFINE → `ux-artifact-generator`
    - IDEATE → `ux-concept-designer`

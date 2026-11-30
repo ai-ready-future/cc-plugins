@@ -1,5 +1,87 @@
 # Changelog
 
+## 1.12.0
+
+- Use `knowledge:ask` as the normal evidence reader before domain page reads. Requires knowledge 2.0.0 or later; the manifest dependency remains `knowledge` because it has no version floor field. The shared reader takes a question only and searches local registered graphs. No plugin-specific ponder is added.
+- Keep market and competitor selection, latest results, SWOT, and exact run files.
+- Known single read queries leave the brain hook without regeneration; write commands retain regeneration and both checks.
+- Live checks and speed or cost measurements remain separate; offline tests do not establish a performance gain.
+
+## 1.11.9
+
+- After an `ingest` that exits 1, the 7 skills that ingest (`competitive-intelligence`, `discover`, `analyze`, `monitor`, `respond`, `validate` and `vendor-archetype-classify`) tell the model not to write or change a file in `.competitive-intelligence/` or in the graph, and not to run the `ingest` again in that turn, so that the graph holds only data that a step of the skill made. The full run `competitive-intelligence` still shows its completion summary (step 7). Before, a model could change the files between the calls and run the ingest again, and a live run left a file in the graph that no step of the skill made (STORY-344).
+
+## 1.11.8
+
+- The ingest of an `analyze` run attaches the `technology-disruption` lens to the competitor of `analysis-<competitor>.json` (by `competitor_id` or `competitor`, as `h_analysis` finds it) when the run has no other competitor. 2 competitors in the analysis files stop the ingest with 1 line that names the files, and no page is written. Before, the first ingest of an `analyze` run that wrote `technology-disruption.json` stopped with "the run has no competitor to attach the lens to" (STORY-284).
+
+## 1.11.7
+
+- The skill `vendor-archetype-classify` starts its agent in the foreground with `run_in_background: false`, and says so in a line at the top. Before, the agent could start in the background and return in a new turn that did not have the `allowed-tools` of the skill, and the emitter was refused (STORY-312).
+
+## 1.11.6
+
+- Each skill that names a file of its own folder reads it in a headless run: `competitive-intelligence` reads `reference/run-rules.md`, and `vendor-archetype-classify` reads `reference/archetype-reference-card.md` when the person asks what a signal or an archetype means, or asks for the anchor vendors of an archetype. The skill text names the file as `${CLAUDE_SKILL_DIR}/reference/<file>`, and `allowed-tools` has a `Read` rule for that 1 file. Before, a run with `claude -p` in the default mode refused the `Read`, and the skill went on with no file (STORY-289).
+
+## 1.11.5
+
+- Each skill names each script that it runs in its Bash grant (`scripts/<file> *`). Before, the grant `scripts/*` also permitted `uv run` of a file outside the scripts folder through a path with `..`, also a file of the project (STORY-283).
+
+## 1.11.4
+
+- The ingest makes a Gap page for each item of `gaps.json` in the 1 list `gaps` and in a list for each level (`critical`, `important`, `nice_to_have`); an item of a level list with no `type` takes the level. A gap links the competitor that it names by `competitor_id`, or by `competitor` (an id or a name); a gap of more than 1 competitor links none and makes no Competitor page. Before, a run with level lists made no Gap page, and a gap with only a `competitor` name linked no competitor (STORY-220).
+- `intelligence-gatherer` names the shape of `gaps.json`.
+
+## 1.11.3
+
+- `set` and `new --set` keep a date or a time as the text that you give, at each depth of a list or a map. Before, a value such as `2026-11-06T22:21:48Z` became a date object, and the save refused the page (STORY-275).
+
+## 1.11.2
+
+- Each optional web or MCP grant in `caller-grants.json` and in the README now has a warning: give the grant only in a session whose input you trust, because it lets the run send data of the case out of the session (STORY-277).
+
+## 1.11.1
+
+- `probe-plugin.sh` finds another plugin in the Claude config folder: `$CLAUDE_CONFIG_DIR` when it is set, else `~/.claude`. Before, a session with the variable set found no install of another plugin, and the step that needed it gave no result and no error (STORY-281).
+
+## 1.11.0
+
+- The result file of `discover` and `analyze` is `result.json` in the session folder (`result-2.json` if that name is taken). The folder `.competitive-intelligence/results/` is gone. No file of a run stays beside the graph (STORY-113, D-056).
+- A halt with no session folder writes its file in `.competitive-intelligence/`, named by `result_name.py`. A clean `ingest --result <file>` removes it and prints `removed <path>`. A failed ingest keeps it.
+- `ingest` keeps no file for the readers: `READER_FILES` is empty. `analyze` reads an earlier run through `ci_graph.py view`.
+
+## 1.10.9
+
+- The file `caller-grants.json` and a block in the README name the grants that the session which starts a plugin run must give: the 2 scripts, the output folder, the plugin files, the answers file, and the web tools. `tests/unit/test_caller_grants.py` checks the list (STORY-168).
+- Each skill that writes under `.competitive-intelligence/` has the grant `Edit(/.competitive-intelligence/**)` in its `allowed-tools`.
+- When a `WebSearch` or `WebFetch` call is refused, the 3 agents with a web tool go on and say so, and `discover` and `analyze` write the gap `Web research` in the result file.
+
+## 1.10.8
+
+- The plugin finder does not take a plugin from the `.claude/plugins/` folder of the project (STORY-202).
+
+## 1.10.7
+
+- The "Learn these results?" step of `discover`, `analyze`, `monitor`, `respond`, `validate`, `competitive-intelligence` and `vendor-archetype-classify` asks with `AskUserQuestion`, in the same turn, so `learn` runs with the grant of the skill. With no `AskUserQuestion` tool (`claude -p`), the skill asks nothing and writes the line `Next: /competitive-intelligence:learn <session>` (STORY-195).
+- `learn`, `ask` and `setup` run `git rev-parse --show-toplevel` on its own and write the path in each command, because Claude Code refuses a command with a command substitution. `learn` and `ask` say to run one command per Bash call, with no pipe, `;` or `&&` (STORY-195).
+
+## 1.10.6
+
+- A page that a person makes with `new` and no run cites passes the check. The rule `CI-run` accepts a page with no `run` link when its `field_runs` names `(person)` for each field, so a fact that a person saves with `learn` no longer stops each later `ingest`. A page that a run wrote with no `run` link is still an ERROR. `new` refuses a page with no `run` link of each type other than Run, Market, Competitor, Offer and Source, because that page belongs to 1 run (STORY-222).
+
+## 1.10.5
+
+- Step 1 of `analyze` and `discover` reads an earlier run only with `ci_graph.py pages Run` and `ci_graph.py view`, and names the files to read. Before, it scanned the session folders with `grep` and `cat`, so a person's analyze did not read `intelligence-data.json`, which `ingest` moves into the graph (STORY-209).
+- `analyze` and `discover` say to run each command on its own, with no pipe, `;` or `&&`, because each compound command asks the person in the default mode.
+
+## 1.10.4
+
+- `ingest` removes a file only when a page holds it. A file that gave no page stays where it is, the output names it in a `NO PAGE:` line, and the `ingested` line ends with `, no page N`. The files of metadata, context, notes, monitoring and plan have the Run page, so `ingest` removes them as before, and `pages.json` now names them. Before, a file that gave no page went from the session folder, and no line named it (STORY-217).
+
+## 1.10.3
+
+- The ingest order does not change the graph. A shared page (Market, Competitor, Offer, Source) keeps the value of the newest run for each field, and the new field `field_runs` names that run. A later description replaces the placeholder of a competitor. The description of a source follows its type. A run that finds a known competitor by its name gives its name by the same rule, and links the market of that competitor. A run gets a `field_runs` entry only for a field that it gives: a run that names no market changes no field of the market. A field that a person gives with `new` or sets with `set` (the title and the description too) is kept, and no run replaces it. `ingest` prints a `note:` line for a start time that it cannot read (STORY-185).
+
 ## 1.10.2
 
 - The ingest of an analyze run finds the competitor of `swot-<competitor>.json` from `competitor_id`, then `competitor` (as for `analysis-<competitor>.json`), then `competitor_swot.name`, then the name of the file. Before, each analyze run with no `competitor_id` and no `competitor_swot.name` stopped at step 9 with "unknown competitor id None" (STORY-208).

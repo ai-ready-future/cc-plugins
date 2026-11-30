@@ -1,12 +1,12 @@
 ---
 name: analyze
 description: Analyzes one competitor through the 6 lenses, writes a SWOT and recommendations, and writes one result file. Use when the person wants a deep dive on a named competitor, prepares for a competitive deal or pitch, responds to a competitor move, or says "analyze [competitor]" or "deep dive on [competitor]".
-allowed-tools: Bash(uv run ${CLAUDE_PLUGIN_ROOT}/scripts/*), Skill
+allowed-tools: Bash(uv run ${CLAUDE_PLUGIN_ROOT}/scripts/result_name.py *), Bash(uv run ${CLAUDE_PLUGIN_ROOT}/scripts/ci_graph.py *), Skill, Edit(/.competitive-intelligence/**)
 ---
 
 # /competitive-intelligence:analyze
 
-Run only this plugin's own scripts, as `uv run ${CLAUDE_PLUGIN_ROOT}/scripts/<file>.py <args>`, one command per Bash call. Never run inline code in any language (`python3 -c`, `python3 -`, `ruby -e`, `node -e`, a heredoc), never write a script of your own and run it, and write every file with the Write tool, never with a shell command, because only this plugin's scripts run with no question to the person.
+Run only this plugin's own scripts, as `uv run ${CLAUDE_PLUGIN_ROOT}/scripts/<file>.py <args>`, one command per Bash call, with no pipe (`|`), no `;` and no `&&`. Never run inline code in any language (`python3 -c`, `python3 -`, `ruby -e`, `node -e`, a heredoc), never write a script of your own and run it, and write every file with the Write tool, never with a shell command, because only this plugin's scripts run with no question to the person.
 Run every agent you dispatch in the foreground and wait for it to finish; never run one in the background (`run_in_background: true`) before the result file is written, because the result file needs the output of each agent.
 This plugin's root is `${CLAUDE_PLUGIN_ROOT}`; wherever a file you read writes `${CLAUDE_PLUGIN_ROOT}`, use that path.
 Ask a number or a free-text input as a text question with `AskUserQuestion` [q: none], 1 question for each call, or offer options that are real values; never offer an option that only says to type, such as "Type amount", "Type it", "Enter figures" or "List them", because a person who picks such an option gives no value.
@@ -23,7 +23,7 @@ In a plugin run, the answers file gives each answer. Ask the person nothing. In 
 - Read an earlier run's files only through `inputs_from`; with no entry for `competitive-intelligence`, read no earlier session and do not offer to run discover first, because `inputs_from` is the only list of earlier runs and you cannot ask. `case` goes in `run.case`, and `run_id` goes in `run.run_id` and in the file name.
 - The session folder is `.competitive-intelligence/<run_id>/`, when the `run_id` passes the check of step 0, under the git root, and it holds every file of the skill.
 - When the answers give no `competitor`, run only step 0, step 8 and step 9, and write the result file with the halt gap.
-- The run ends with the result file written to `.competitive-intelligence/results/` by the rules of `agents/deliverable-generator.md`. Step 9 then ingests the run, with no question. The last line of your reply is the path of the result file.
+- The run ends with the result file `result.json` written to the session folder by the rules of `agents/deliverable-generator.md`. Step 9 then ingests the run, with no question. The last line of your reply is the path of the result file.
 
 ## Purpose
 
@@ -67,14 +67,14 @@ You run in the main conversation, so you ask the person. You read each lens skil
    - In a plugin run, write `session.json` in that folder: `session_id`, `mode`, `started_at`, `run_id` and `case`, `lenses_complete: []` and `lens_failures: {}`. Record each finished lens in `lenses_complete`, and each lens that did not run in `lens_failures` with the reason.
 
 1. ORIENT:
-   - Check if competitor exists in ecosystem mapping (in both .competitive-intelligence/ and .competitive-intel/, newest file first)
+   - Find the earlier runs: run `uv run ${CLAUDE_PLUGIN_ROOT}/scripts/ci_graph.py --root <git root> pages Run` on its own. Each Run page names the files of its run in `file_meta`. Take the newest Run page (the latest `finished_at`) whose `file_meta` names `competitive-ecosystem.json`. The RUN ID of a Run page is the file name of the page with no `.md`, for example `RUN-01`.
    - In a person's run, a value taken from another run's ecosystem mapping is a `default` source naming that file, as the result file section says; never write into that run's folder.
-   - If no ecosystem: Offer to run /competitive-intelligence:discover first
+   - If no Run page names `competitive-ecosystem.json`: offer to run /competitive-intelligence:discover first
    - The text after the skill name is the competitor. If no competitor is named, ask with AskUserQuestion which competitor to analyze [q: competitor]
    - Unless the person has named it, ask with AskUserQuestion which product of yours the analysis compares with this competitor [q: offering].
    - Unless the person has named it, ask with AskUserQuestion what evidence about this competitor they have, such as lost deals, churned customers or battle cards, and where the files are [q: available_data].
-   - Load existing intelligence data for this competitor
-   - Read a file of an earlier run through the graph: run `uv run ${CLAUDE_PLUGIN_ROOT}/scripts/ci_graph.py --root <git root> pages Run`, take the newest run whose `file_meta` names the file, and run `uv run ${CLAUDE_PLUGIN_ROOT}/scripts/ci_graph.py --root <git root> view <RUN ID> <file name>`, because `ingest` moves the files of a run into the graph. Read a file that is still in a session folder directly.
+   - Read `competitive-ecosystem.json` and `intelligence-data.json` of that run, and find the competitor in them: run `uv run ${CLAUDE_PLUGIN_ROOT}/scripts/ci_graph.py --root <git root> view <RUN ID> <file name>` on its own, 1 file for each call.
+   - Read the files of an earlier run only with these 2 commands. Do not read a session folder of an earlier run with `grep`, `cat`, `ls`, `head`, `find`, the Read tool, the Grep tool or the Glob tool, because `ingest` moves most of its files into the graph, and `view` gives each file of `file_meta`, also a file that stays in the folder.
    - Keep a list of the inputs that you asked in this run, and of the default options that the person picked. The result file step needs the list.
 
 2. DETERMINE ANALYSIS SCOPE:
@@ -178,13 +178,14 @@ You run in the main conversation, so you ask the person. You read each lens skil
    - At the top level of `analysis-{competitor}.json` and of `swot-{competitor}.json`, write `competitor`, the name of the competitor. When the ecosystem mapping gives the competitor an `id`, also write `competitor_id`, that id. Ingest uses them to link the pages of the files to the competitor.
 
 8. WRITE THE RESULT FILE:
+   - When a phase agent says that the web tools were refused, add a gap to the result file with the `kind` `risk`, the label `Web research`, and a `why` that names the refused tools. Give the type `model` to a source that no web call checked, because a reader must not take that finding as checked.
    - Read `${CLAUDE_PLUGIN_ROOT}/agents/deliverable-generator.md` with the Read tool and follow its `## Result file` section, in every run.
 
 9. INGEST THE RUN:
-   - Run `uv run ${CLAUDE_PLUGIN_ROOT}/scripts/ci_graph.py --root <git root> ingest .competitive-intelligence/{session} --result .competitive-intelligence/results/<the file name of the result file of step 8>` on its own. `<git root>` is the output of `git rev-parse --show-toplevel`, run on its own. A halt has no session folder of its own: run `ingest --result .competitive-intelligence/results/<the file name of the result file of step 8>` with no path. Give each path relative to the git root, not as an absolute path: `ingest` refuses an absolute path (exit 2).
+   - Run `uv run ${CLAUDE_PLUGIN_ROOT}/scripts/ci_graph.py --root <git root> ingest .competitive-intelligence/{session} --result .competitive-intelligence/{session}/<the file name of the result file of step 8>` on its own. `<git root>` is the output of `git rev-parse --show-toplevel`, run on its own. A halt has no session folder of its own: run `ingest --result .competitive-intelligence/<the file name of the halt file of step 8>` with no path. After a clean `ingest`, the halt file is not in `.competitive-intelligence/`, because the Run page holds its values. Give each path relative to the git root, not as an absolute path: `ingest` refuses an absolute path (exit 2).
    - When the output holds an `INIT:` line, show that line.
-   - When the command exits 1, show its errors, say that the results stay in the session folder, and do not report success.
-   - Else show the `ingested` line. In a person's run, ask one question: "Learn these results?" On yes, run the skill `competitive-intelligence:learn` with `{session}`.
+   - When the command exits 1, show its errors, say that the results stay in the session folder, and do not report success. Then stop: do not write or change a file in `.competitive-intelligence/` or in the graph, and do not run `ingest` again in this turn, because the graph would then hold data that no step of this skill made.
+   - Else show the `ingested` line. In a person's run, ask one question: "Learn these results?" Ask it with `AskUserQuestion` [q: none], with the options `Yes` and `No`, in this turn. On yes, run the skill `competitive-intelligence:learn` with `{session}`. When you have no `AskUserQuestion` tool, for example in `claude -p`, do not write the question as text, because the answer then comes in a new turn, and the new turn does not have the tools of this skill. Write this line in your reply, on its own line: `Next: /competitive-intelligence:learn {session}`.
 ```
 
 ## Output Artifacts
@@ -192,7 +193,7 @@ You run in the main conversation, so you ask the person. You read each lens skil
 - `.competitive-intelligence/{session}/analysis-{competitor}.json` - Full lens outputs
 - `.competitive-intelligence/{session}/swot-{competitor}.json` - Competitor SWOT
 - `.competitive-intelligence/{session}/recommendations-{competitor}.json` - Actions
-- `.competitive-intelligence/results/` - The result file
+- `.competitive-intelligence/{session}/result.json` - The result file, a state file of the session
 - The pages of the run in the graph `competitive-intelligence`, with `status: draft`
 
 ## Lens Execution Order

@@ -1,0 +1,339 @@
+#!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["PyYAML>=6.0,<7", "mistune>=3.4,<4"]
+# ///
+"""Plan: one explicit local Beads workspace with Product-compatible planning rules."""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+
+import yaml
+
+from planlib import PlanError, model
+from planlib.proc import scrub
+from planlib.beads import BeadsError
+from planlib.migration import apply as import_snapshot, preview
+from planlib.service import Service
+from planlib.sources import PRD, _json_value, snapshot
+from planlib.workspace import SKIP_PREFIX, Workspace
+
+
+def parser():
+    root = argparse.ArgumentParser(description=__doc__)
+    root.add_argument("--workspace", type=Path, default=os.environ.get("PLAN_WORKSPACE"), help="explicit profile path; no cwd store discovery")
+    root.add_argument("--bd", default=os.environ.get("PLAN_BD", "bd"), help="Beads executable")
+    root.add_argument("--actor", default=os.environ.get("PLAN_ACTOR"), help="human:<name> or agent:<id>")
+    root.add_argument("--json", action="store_true", help="emit compact JSON (all output is structured)")
+    root.add_argument("--version", action="version", version="plan 0.13.0")
+    commands = root.add_subparsers(dest="command", required=True)
+
+    def command(name, help_text, mutation=False):
+        result = commands.add_parser(name, help=help_text)
+        for flag, extra in (("--workspace", {"type": Path}), ("--bd", {}), ("--actor", {}), ("--json", {"action": "store_true"})):
+            result.add_argument(flag, default=argparse.SUPPRESS, **extra)
+        if mutation:
+            result.add_argument("--expected-revision", type=int)
+            result.add_argument("--request-id", help="repeat-safe identity for this exact operation")
+        return result
+
+    setup = command("setup", "bind a profile to an explicitly initialized local Beads workspace")
+    setup.add_argument("--beads-dir", type=Path, required=True)
+    setup.add_argument("--source-root", type=Path, required=True)
+    command("unshare", "convert a profile and a store from the removed shared mode to local, one time")
+    backup = command("backup", "push the Plan data to one Git remote, or save the automatic push setting")
+    backup.add_argument("--remote", help="name of the Git remote that receives refs/dolt/data; default: the profile's backup remote")
+    backup.add_argument("--timeout", help="time limit of this push in seconds, from 1 to 3600; default: PLAN_BACKUP_TIMEOUT")
+    backup.add_argument("--auto", choices=("on", "off"),
+                        help="save the remote and the automatic push after each content write; no push now")
+    command("describe", "show selected store identity and supported operations")
+    prd = command("prd", "read Product requirements without running Product")
+    prd.add_argument("id", nargs="?")
+    listing = command("list", "list work records from Beads")
+    listing.add_argument("--type")
+    listing.add_argument("--milestone")
+    for name in ("show", "history"):
+        cmd = command(name, "read one record by ID or TYPE NUMBER")
+        cmd.add_argument("target", nargs="+")
+    new = command("new", "create one typed record in backlog")
+    new.add_argument("--request-id", help="repeat-safe identity for this exact operation")
+    new.add_argument("type")
+    new.add_argument("--title", required=True)
+    new.add_argument("--description", default="")
+    new.add_argument("--body-file", type=Path)
+    for key in ("parent", "milestone", "item", "target-date", "spec", "size"):
+        new.add_argument("--" + key)
+    new.add_argument("--trace", action="append", default=[])
+    new.add_argument("--link", action="append", default=[], metavar="FIELD=TARGET")
+    new.add_argument("--set", action="append", default=[], metavar="FIELD=YAML")
+    setter = command("set", "change a checked non-state field", mutation=True)
+    setter.add_argument("id")
+    setter.add_argument("field")
+    setter.add_argument("value")
+    setter.add_argument("--claim-token")
+    body = command("body", "replace record text without writing a Markdown file", mutation=True)
+    body.add_argument("id")
+    body.add_argument("--file", type=Path, required=True)
+    body.add_argument("--claim-token")
+    for name in ("link", "unlink"):
+        cmd = command(name, "change one typed relationship", mutation=True)
+        cmd.add_argument("id")
+        cmd.add_argument("relation", choices=sorted(model.RELATIONS))
+        cmd.add_argument("target")
+        cmd.add_argument("--claim-token")
+    accept = command("accept-drift", "accept a reviewed change of 1 traced PRD page", mutation=True)
+    accept.add_argument("id")
+    accept.add_argument("target")
+    accept.add_argument("--approved-by")
+    accept.add_argument("--claim-token")
+    assign = command("assign", "assign work: TYPE NUMBER OWNER or ID OWNER", mutation=True)
+    assign.add_argument("target", nargs="+")
+    status = command("status", "read or change work state: TYPE NUMBER [STATE]", mutation=True)
+    status.add_argument("target", nargs="+")
+    status.add_argument("--approved-by")
+    status.add_argument("--claim-token")
+    for name in ("claim", "heartbeat", "release", "expire"):
+        cmd = command(name, "manage a single-item claim; release does not mark released", mutation=True)
+        cmd.add_argument("target", nargs="+")
+        cmd.add_argument("--lease", default="30m")
+        cmd.add_argument("--claim-token")
+    ready = command("ready", "list eligible work using Product state and spec rules")
+    ready.add_argument("--type")
+    ready.add_argument("--milestone")
+    command("check", "validate the work graph and its requirement traces")
+    command("recover", "finish each recorded incomplete write of a stopped command")
+    migrate = command("migrate", "preview or copy a fixed roadmap snapshot; never modify source")
+    migrate.add_argument("--source", type=Path)
+    migrate.add_argument("--revision", help="source Git commit/ref; defaults to HEAD for Git sources")
+    migrate.add_argument("--fingerprint", help="refuse when the preview fingerprint changed")
+    migrate.add_argument("--apply", action="store_true", help="copy into the selected empty/incomplete workspace")
+    github = command("github", "publish a Plan view to the configured GitHub Project")
+    board_commands = github.add_subparsers(dest="github_command", required=True)
+    configure = board_commands.add_parser("configure", help="check and save the existing board and named publisher")
+    configure.add_argument("--repo", required=True, help="GitHub owner/repository")
+    configure.add_argument("--owner", required=True, help="GitHub Project owner")
+    configure.add_argument("--number", type=int, required=True, help="existing Project number")
+    configure.add_argument("--writer", required=True, help="GitHub login authorized to publish")
+    configure.add_argument("--type-mode", choices=("labels", "issue_types"))
+    board_preview = board_commands.add_parser("preview", help="read a fixed Plan and board view without publishing")
+    board_apply = board_commands.add_parser("apply", help="apply the accepted preview as the configured publisher")
+    board_apply.add_argument("--fingerprint", required=True)
+    board_apply.add_argument("--writer", required=True)
+    board_apply.add_argument("--part", action="store_true",
+                             help="send at most --max-writes writes, save a checkpoint, and exit 0 with complete: false when work is left")
+    board_apply.add_argument("--max-writes", type=int, default=None,
+                             help="the write limit of 1 part, 1 to 400, default 40; only with --part")
+    for leaf in (configure, board_preview, board_apply):
+        for flag, extra in (("--workspace", {"type": Path}), ("--bd", {}), ("--actor", {}),
+                            ("--json", {"action": "store_true"})):
+            leaf.add_argument(flag, default=argparse.SUPPRESS, **extra)
+        leaf.add_argument("--request-id")
+    return root
+
+
+def target(parts):
+    if len(parts) == 1:
+        return parts[0], None
+    if len(parts) == 2:
+        return parts[1], model.type_name(parts[0])
+    raise PlanError("target must be ID or TYPE NUMBER")
+
+
+def value(text):
+    try:
+        return _json_value(yaml.safe_load(text))
+    except yaml.YAMLError as exc:
+        raise PlanError("value is not valid YAML/JSON") from exc
+
+
+def require_profile(args):
+    if not args.workspace:
+        raise PlanError("select --workspace PROFILE or PLAN_WORKSPACE; no store was selected automatically")
+    return Path(args.workspace)
+
+
+def execute(args):
+    profile = require_profile(args)
+    if args.command == "setup":
+        return Workspace.setup(profile, args.beads_dir, args.source_root, args.bd), 0
+    if args.command == "unshare":
+        return Workspace.unshare(profile, args.bd), 0
+    if args.command == "migrate":
+        # Preview reads only source files and local configuration, not Beads.
+        source = args.source
+        if source is None:
+            config = json.loads(profile.read_text(encoding="utf-8"))
+            source = Path(config["source_root"]) / "docs/product/roadmap"
+        data = snapshot(source, args.revision)
+        if not args.apply:
+            return preview(data), 0
+        workspace = Workspace(profile, binary=args.bd, actor=args.actor or "agent:plan-migrate",
+                              operation="migrate", request_id=getattr(args, "request_id", None))
+        args.plan_workspace = workspace
+        return import_snapshot(workspace, data, args.fingerprint), 0
+    operation = args.command if args.command != "github" else "github-" + args.github_command
+    workspace = Workspace(profile, binary=args.bd, actor=args.actor or "agent:plan",
+                          operation=operation, request_id=getattr(args, "request_id", None))
+    args.plan_workspace = workspace
+    service = Service(workspace, args.actor)
+    command = args.command
+    if command == "backup":
+        if args.auto:
+            if args.timeout is not None:
+                raise PlanError("backup --timeout is for a push; --auto saves a setting and makes no push")
+            return workspace.configure_backup(args.remote, args.auto == "on"), 0
+        return workspace.backup(args.remote, push_seconds(args.timeout)), 0
+    if command == "github":
+        from planlib import github
+        if args.github_command in {"configure", "apply"} and not args.actor:
+            raise PlanError("GitHub configuration and publication require --actor or PLAN_ACTOR")
+        if args.github_command == "apply" and args.max_writes is not None and (not args.part or not 1 <= args.max_writes <= github.WRITES_PER_HOUR):
+            raise PlanError(f"--max-writes needs --part and a value from 1 to {github.WRITES_PER_HOUR}")
+        with workspace.lock():
+            if args.github_command == "configure":
+                result = github.configure(workspace, args.repo, args.owner, args.number,
+                                          args.writer, type_mode=args.type_mode)
+            elif args.github_command == "preview":
+                result = github.preview(workspace)
+            else:
+                result = github.apply(workspace, args.fingerprint, args.writer, part=args.part, max_writes=args.max_writes)
+                if result.get("complete") is False and not args.part:
+                    return {**result, "error": "publication is partial; run apply again with the same fingerprint",
+                            "saved": "local"}, 1
+        return {**result, "saved": "local"}, 0
+    if command == "describe":
+        with workspace.lock():
+            control = workspace.control()
+        return {"provider": "plan", "contract_version": 2, "workspace_id": workspace.id,
+                "beads_dir": str(workspace.beads_dir), "source_root": str(workspace.source_root),
+                "import_state": control.get("import_state"),
+                "writes": "single-machine Plan callers",
+                "operations": ["list", "show", "new", "set", "body", "link", "unlink", "accept-drift", "assign", "status", "claim", "heartbeat", "release", "expire", "ready", "check", "migrate", "recover", "unshare", "backup", "github"],
+                "group_claims": False, "factory_activated": False, "backup": workspace.backup_status()}, 0
+    if command == "prd":
+        reader = PRD(workspace.source_root)
+        if args.id:
+            return reader.get(args.id), 0
+        return [{"id": page["id"], "path": page["path"], "type": page["fields"].get("type"),
+                 "title": page["fields"].get("title"), "description": page["fields"].get("description"),
+                 "hash": page["hash"]} for page in reader.pages()], 0
+    if command == "list":
+        return service.list(args.type, args.milestone), 0
+    if command in {"show", "history"}:
+        identifier, kind = target(args.target)
+        record = service.show(identifier, kind)
+        return (record["events"] if command == "history" else record), 0
+    if command == "ready":
+        return service.ready(args.type, args.milestone), 0
+    if command == "check":
+        result = service.check()
+        return result, int(bool(result["errors"]))
+    if command == "recover":
+        with workspace.lock():
+            fixed = workspace.recover()
+        return {"recovered": fixed, "saved": "local"}, 0
+    if command == "new":
+        links = {key: [getattr(args, key)] for key in ("parent", "milestone", "item") if getattr(args, key)}
+        for item in args.link:
+            key, separator, val = item.partition("=")
+            if not separator:
+                raise PlanError("--link requires FIELD=TARGET")
+            links.setdefault(key, []).append(val)
+        values = {}
+        for item in args.set:
+            key, separator, raw = item.partition("=")
+            if not separator:
+                raise PlanError("--set requires FIELD=YAML")
+            values[key] = value(raw)
+        for key in ("target_date", "spec", "size"):
+            if getattr(args, key):
+                values[key] = getattr(args, key)
+        body = args.body_file.read_text(encoding="utf-8") if args.body_file else None
+        return service.new(args.type, args.title, args.description, body, links, args.trace, values, args.request_id), 0
+    common = {"expected": args.expected_revision, "request_id": args.request_id}
+    if command in {"set", "body"}:
+        field = args.field if command == "set" else "body"
+        data = value(args.value) if command == "set" else args.file.read_text(encoding="utf-8")
+        return service.edit(args.id, field, data, claim_token=args.claim_token, **common), 0
+    if command in {"link", "unlink"}:
+        return service.link(args.id, args.relation, args.target, remove=command == "unlink", claim_token=args.claim_token, **common), 0
+    if command == "accept-drift":
+        if not args.actor:
+            raise PlanError("accept-drift requires --actor or PLAN_ACTOR")
+        return service.accept_drift(args.id, args.target, args.approved_by, claim_token=args.claim_token, **common), 0
+    if command == "assign":
+        if len(args.target) < 2:
+            raise PlanError("assign requires ID OWNER or TYPE NUMBER OWNER")
+        identifier, kind = target(args.target[:-1])
+        return service.assign(identifier, args.target[-1], kind, **common), 0
+    if command == "status":
+        if len(args.target) == 1 or (len(args.target) == 2 and args.target[0].lower() in {name.lower() for name in model.TYPES}):
+            identifier, kind = target(args.target)
+            shown = service.show(identifier, kind)
+            if workspace.config.get("backup"):
+                # A stale backup is visible in a status read (D-9251).
+                shown = {**shown, "backup": workspace.backup_status()}
+            return shown, 0
+        identifier, kind = target(args.target[:-1])
+        if not args.actor:
+            raise PlanError("a state change requires --actor or PLAN_ACTOR")
+        return service.status(identifier, args.target[-1], kind, args.approved_by, claim_token=args.claim_token, **common), 0
+    if command in {"claim", "heartbeat", "release", "expire"}:
+        identifier, kind = target(args.target)
+        if not args.actor:
+            raise PlanError("a claim operation requires a distinct --actor or PLAN_ACTOR")
+        if command == "claim":
+            return service.claim(identifier, kind, args.lease, **common), 0
+        if command == "heartbeat":
+            return service.heartbeat(identifier, kind, args.lease, args.claim_token, **common), 0
+        return service.release(identifier, kind, args.claim_token, expired=command == "expire", **common), 0
+    raise PlanError("unsupported operation")
+
+
+def push_seconds(raw):
+    """Read the value of backup --timeout: None, or seconds from 1 to 3600."""
+    if raw is None:
+        return None
+    try:
+        value = float(raw)
+    except ValueError:
+        value = 0.0
+    if not 1 <= value <= 3600:
+        raise PlanError("backup --timeout needs a number of seconds from 1 to 3600")
+    return value
+
+
+def main(argv=None):
+    args = parser().parse_args(argv)
+    try:
+        result, code = execute(args)
+    except (PlanError, BeadsError, OSError, ValueError) as exc:
+        # The text of an error can hold the credentials of a URL, a token, or the home path (PLAN-STORY-675, issue 2860).
+        print(json.dumps({"error": scrub(str(exc), paths=False), "success": False}, ensure_ascii=True), file=sys.stderr)
+        return 1
+    pushed = getattr(getattr(args, "plan_workspace", None), "backup_result", None)
+    if pushed is not None and isinstance(result, dict):
+        # The write is saved. A failed backup push changes neither the result nor the exit code.
+        result = {**result, "backup": pushed}
+        if not pushed["pushed"]:
+            error = pushed["error"]
+            # A skip is no failed push: its warning says so (PLAN-STORY-675, verifier finding).
+            warning = ("backup push skipped; the write is saved: " + error[len(SKIP_PREFIX):] if error.startswith(SKIP_PREFIX)
+                       else "backup push failed; the write is saved: " + error)
+            print(json.dumps({"warning": warning}, ensure_ascii=True), file=sys.stderr)
+    committed = getattr(getattr(args, "plan_workspace", None), "commit_result", None)
+    if committed is not None and committed.get("error") and isinstance(result, dict):
+        # The writes are durable in the working set. A failed commit changes neither the result nor the exit code.
+        result = {**result, "store_commit": committed}
+        print(json.dumps({"warning": "the Dolt commit of this apply failed; the writes are saved, and the next commit "
+                                     "records them: " + committed["error"]}, ensure_ascii=True), file=sys.stderr)
+    print(json.dumps(result, ensure_ascii=False, indent=None if args.json else 2, allow_nan=False))
+    return code
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

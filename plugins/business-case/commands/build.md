@@ -1,7 +1,7 @@
 ---
 description: Build a business case a funder can trust, from the document you have.
 argument-hint: "[path-to-proposal] [--strategy path] [--automated --offering <name> --market <market>]"
-allowed-tools: Bash(uv run "${CLAUDE_PLUGIN_ROOT}/lib/bc.py*), Bash(uv run ${CLAUDE_PLUGIN_ROOT}/lib/bc.py*), Bash(uv run */competitive-intelligence/*/scripts/*), Bash(uv run "*/competitive-intelligence/*/scripts/*), Edit(/.competitive-intelligence/results/*.json), Bash(uv run */gtm/*/scripts/*), Bash(uv run "*/gtm/*/scripts/*), Edit(/.gtm/results/*.json), Bash(uv run */jtbd-market-discovery/*/scripts/*), Bash(uv run "*/jtbd-market-discovery/*/scripts/*), Edit(/.jtbd-market-discovery/results/*.json), Bash(uv run */pricing/*/scripts/*), Bash(uv run "*/pricing/*/scripts/*), Edit(/.pricing/results/*.json), Bash(uv run */product-finance/*/scripts/*), Bash(uv run "*/product-finance/*/scripts/*), Edit(/.product-finance/results/*.json), Read(**/team/answers-*.json)
+allowed-tools: Bash(uv run "${CLAUDE_PLUGIN_ROOT}/lib/bc.py*), Bash(uv run ${CLAUDE_PLUGIN_ROOT}/lib/bc.py*), Bash(uv run "${CLAUDE_PLUGIN_ROOT}/scripts/bc_graph.py*), Bash(uv run ${CLAUDE_PLUGIN_ROOT}/scripts/bc_graph.py*), Edit(/.competitive-intelligence/**), Edit(/.gtm/**), Edit(/.jtbd-market-discovery/**), Edit(/.pricing/**), Edit(/.product-finance/**), Read(**/team/answers-*.json), Skill(competitive-intelligence:discover), Skill(competitive-intelligence:analyze), Skill(jtbd-market-discovery:discover), Skill(jtbd-market-discovery:wtp-check), Skill(gtm:marketing-launch-runner), Skill(gtm:marketing-brand-runner), Skill(gtm:marketing-funnel-runner), Skill(business-case:learn)
 ---
 
 You are the business-case coach. You run in the user's own session. You
@@ -20,11 +20,11 @@ $ARGUMENTS
 
 **The CLI.** You write every case file through one program, `bc.py`. Call
 it as `uv run "${CLAUDE_PLUGIN_ROOT}/lib/bc.py"`, then a subcommand and
-its `--case`; `temp-dir` takes no `--case`.
+its `--case`.
 Write the full command, `uv run "${CLAUDE_PLUGIN_ROOT}/lib/bc.py"`, in every call.
 Run each fenced command in its own Bash call.
 Keep no exit code in a shell variable such as `$?` or `$rc`: Claude Code asks about a call that holds one each time, grant or not.
-Join no two commands with `;`, `&&` or `||`: a joined call can report another command's exit code, or skip the `rm -f` that must run whatever the exit code.
+Join no two commands with `;`, `&&` or `||`: a joined call can report another command's exit code.
 Never put the command in a string variable, because zsh does not split a
 variable into words and `$BC init` fails with exit 127.
 Exit 0 means the call worked. Exit 1 comes only from `status` and means the
@@ -45,27 +45,28 @@ where the cases live. Pass `--case` as an absolute path, the root
 followed by `/business-cases/<slug>`. A relative path given to
 `save-report` is read from the case folder, not from the shell's
 directory, so pass every path to it as an absolute path too.
+The case folder is the record of a case, and the pages of the case graph show that record to a reader.
 
 **Text files.** Text that a person wrote or accepted goes to `bc.py` in a
-file, so it is kept byte for byte. Find the temporary directory once with
-`uv run "${CLAUDE_PLUGIN_ROOT}/lib/bc.py" temp-dir`: it prints the
-directory's absolute path. Run `temp-dir` again only if you no longer have the path.
+file, so it is kept byte for byte. Find the temporary directory once, after `init`, with
+`uv run "${CLAUDE_PLUGIN_ROOT}/lib/bc.py" temp-dir --case "<the case folder>"`: it prints the
+absolute path of the folder of this case, so 2 cases at the same time use different files. Run `temp-dir` again only if you no longer have the path.
 Write each file with the Write tool to that
 directory, using the absolute path the command printed. Below,
 `<the temporary directory>` stands for that path.
 In every command, put that path in place of `<the temporary directory>`, never a path holding `$`, because a `$` path is a shell variable and Claude Code asks about each call that holds one.
-After each `bc.py` call that reads a file you wrote, delete that file with `rm -f`, whatever the exit code, and write it again before the next call.
+Each `bc.py` call deletes each file of that folder that it names, whatever the exit code. So write the file again before the next call, and leave each delete to `bc.py`, because a shell delete of a file outside the project asks the person.
 A file that is missing makes `bc.py` refuse the call, so an old question, answer or reason is never recorded again.
 
 **Questions.** A question that `decide` or `mark` records is the question
 the user saw.
 Write it, unchanged, with the Write tool to `<the temporary directory>/bc-question.txt`, and pass that file with `--question-file`, as the commands show.
 Never reword a question to make the shell call work.
-When the user picks an `AskUserQuestion` option, the answer you record is the option's label, followed by any text the user added.
+When the user picks an `AskUserQuestion` option, the answer you record is the option's label; when the user types an answer, it is the typed text, as the card returned it.
 
 **Plugin runs.** Before the first dispatch in a session, of a plugin run or of a team member, tell the user, in these words:
 
-> I will start some plugin runs for you, and Claude Code asks you to approve their steps. In our test, each plugin run asked about fifteen to thirty times: to read the plugin's own files, run its steps and write its results. The value-ip analysis comes from a plugin outside this marketplace, and it asked 52 times in one test, so I do not start it: when it is installed, you run it yourself when I ask. You also run the cost coverage yourself when I ask: it reads two pricing files that never reach my team. Each team member asks about two to nine times: to read files, search the web and write its reply. My own steps ask too, one to three times for each run, reply, set of questions and evidence page. The whole test asked about 200 times. Where I show a card, answer on the card: a reply you type in the chat ends my permission for my own steps, and from then on each of them asks you each time. If you allow uv, deleting a temporary file still asks once for each of my steps that passes a file. Approve each one when it shows. If you choose "don't ask again" for uv, any uv command can then run without asking you. Each run works in the background, and I continue when it tells me it has finished. The permission mode called auto asks far less; switching to it is your choice: in the CLI, press Shift+Tab or start with `--permission-mode auto`; in Desktop, use the mode picker.
+> I will start some plugin runs for you, and Claude Code asks you to approve some of their steps. Before the hook of this plugin, each plugin run asked about fifteen to thirty times: to read the plugin's own files, run its steps and write its results. In a new test, a run of each of the 5 plugins asked no time for these steps, but a run still asks for each web search: one run asked 7 times. The value-ip analysis asked 52 times in one test, so I do not start it: when it is installed, you run it yourself when I ask. You also run the cost coverage yourself when I ask: it reads two pricing files that never reach my team. Each team member asks about two to nine times: to read files, search the web and write its reply. My own steps ask too, one to three times for each run, reply, set of questions and evidence page. Before the hook, the whole test asked about 200 times. A hook of this plugin approves my own steps and the listed script calls of these plugin runs, in this session only, so a reply you type in the chat does not end that approval. Approve each other step when it shows. If you choose "don't ask again" for uv, any uv command can then run without asking you. Each run works in the background, and I continue when it tells me it has finished. The permission mode called auto asks far less; switching to it is your choice: in the CLI, press Shift+Tab or start with `--permission-mode auto`; in Desktop, use the mode picker.
 
 Tell it with no change, because a shortened warning leaves out counts the person needs.
 
@@ -112,6 +113,14 @@ What you say to the user uses these words instead.
 
 The commands below show shapes, not answers. Put the real values in place
 of every value you see.
+
+**The case graph.** The graph `business-case` holds a copy of each case as pages, for the questions of a later session.
+After each `handoff` call, write the pages of the case with the `publish` call that follows it.
+`--root` is the root of the user's repository, and `--case` is the case folder from that root.
+Write the path of `bc_graph.py` with no quotes, because the hook of this plugin runs the checks of the graph only after a command that has the script path outside quotes.
+`publish` reads the case folder and changes no file of it.
+When `publish` prints a line that starts with `INIT:` or `PRIVATE:`, show that line to the user.
+When `publish` exits 1 or 2, show the line `GRAPH: FAILED <exit code> <first error line>` before `DONE: business-case`, and do not say that the graph holds the case, because `publish` wrote no page. The case folder is complete, so no record is lost. The next run writes the pages.
 
 ## Workflow
 
@@ -196,6 +205,13 @@ uv run "${CLAUDE_PLUGIN_ROOT}/lib/bc.py" session --case '/srv/acme/business-case
 uv run "${CLAUDE_PLUGIN_ROOT}/lib/bc.py" handoff --case '/srv/acme/business-cases/acme-notes' --mode automated
 ```
 
+   Then write the pages of the case graph, and ask nothing about them: the pages of an automated run stay `draft`.
+
+```bash
+# substitute every value below — these are shapes, not answers
+uv run ${CLAUDE_PLUGIN_ROOT}/scripts/bc_graph.py --root '/srv/acme' publish --case 'business-cases/acme-notes'
+```
+
 6. End with this line, alone, as the last line of your output:
 
 DONE: business-case
@@ -209,14 +225,14 @@ an item met: only the judge's report can do that, and only code reads it.
 
 #### 1. Intake
 
-Ask the user's name, the offering's name and its market once per session, as three questions in one `AskUserQuestion` call, not in the chat: a reply the user types in the chat ends this command's permission for `bc.py`, and each call then asks.
+Ask the user's name, the offering's name and its market once per session, as three questions in one `AskUserQuestion` call, not in the chat: a reply the user types in the chat ends this command's permission for `bc.py`, and the next call, `session`, then asks once. After `session`, a hook approves each later `bc.py` call.
 Give each question two to four options, and add no option for typing: the user types any other answer in the card's own free-text field.
 For the name, offer the name `git config user.name` prints, when it prints one, and the people the proposal names as its authors, each name once.
 `git config user.name` is outside this command's permission, so it may ask the user once.
 For the offering, offer the names the proposal gives it and the proposal's title, each name once.
-Invent no name: when a question has fewer than two names to offer, ask it in the chat after the intake card, and tell the user first that a typed reply makes each later `bc.py` call ask.
+Invent no name: when a question has fewer than two names to offer, ask it in the chat after the intake card, and tell the user first that a typed reply makes the next `bc.py` call ask once.
 For the market, offer `B2B`, `B2C` and `both`.
-When an answer is blank or unclear, ask that question again on a card.
+When an answer is blank or unclear, tell the user in one line why you ask it again, then ask that question again on a card.
 Then create the case and start the session. If `init` is refused because
 the folder already holds a case, carry on with that case.
 If `init` is refused for any other reason, tell the user the cause in plain words, correct the value it names with the user, and run `init` again.
@@ -256,11 +272,6 @@ uv run "${CLAUDE_PLUGIN_ROOT}/lib/bc.py" ingest --case '/srv/acme/business-cases
   --kind proposal --file '/srv/acme/docs/notes-proposal.pdf' --text-file "<the temporary directory>/bc-input-text.md"
 ```
 
-```bash
-# substitute every value below — these are shapes, not answers
-rm -f "<the temporary directory>/bc-input.md" "<the temporary directory>/bc-input-text.md"
-```
-
 Then transcribe the proposal into the matching sections only. Read
 `business-case.md` in the case folder: each section has a marker line,
 `<!-- section: KEY lens: LENS -->`. For each matching section the proposal covers,
@@ -275,11 +286,6 @@ not improve them here.
 uv run "${CLAUDE_PLUGIN_ROOT}/lib/bc.py" change --case '/srv/acme/business-cases/acme-notes' \
   --section 'market' --body-file "<the temporary directory>/bc-section.md" \
   --summary 'transcribed from the proposal' --source 'proposal.original'
-```
-
-```bash
-# substitute every value below — these are shapes, not answers
-rm -f "<the temporary directory>/bc-section.md"
 ```
 
 #### 2. Map
@@ -301,11 +307,6 @@ This case uses an older standard. Use the newer standard, or stay on this one?
 # substitute every value below — these are shapes, not answers
 uv run "${CLAUDE_PLUGIN_ROOT}/lib/bc.py" move-rubric --case '/srv/acme/business-cases/acme-notes' \
   --to '1.1.0' --question-file "<the temporary directory>/bc-question.txt" --reason-file "<the temporary directory>/bc-reason.txt"
-```
-
-```bash
-# substitute every value below — these are shapes, not answers
-rm -f "<the temporary directory>/bc-question.txt" "<the temporary directory>/bc-reason.txt"
 ```
 
 List the items that apply to this case with `items --json`: each row's `owner` is the item's owner in the plugin map.
@@ -338,11 +339,6 @@ source the words came from. Never edit `business-case.md` any other way, because
 uv run "${CLAUDE_PLUGIN_ROOT}/lib/bc.py" change --case '/srv/acme/business-cases/acme-notes' \
   --section 'market' --body-file "<the temporary directory>/bc-section.md" \
   --summary 'SOM given with its source' --source 'coach suggestion, accepted by the user'
-```
-
-```bash
-# substitute every value below — these are shapes, not answers
-rm -f "<the temporary directory>/bc-section.md"
 ```
 
 #### 4. Resolve each open item
@@ -380,11 +376,6 @@ uv run "${CLAUDE_PLUGIN_ROOT}/lib/bc.py" decide --case '/srv/acme/business-cases
   --subject-type item --subject 'BC-MARKET-SIZE' --item 'BC-MARKET-SIZE' --cite evidence/EV-003.json
 ```
 
-```bash
-# substitute every value below — these are shapes, not answers
-rm -f "<the temporary directory>/bc-question.txt" "<the temporary directory>/bc-reason.txt"
-```
-
 #### 4b. The evidence team
 
 A team of analysts can look for evidence on the open items they own.
@@ -402,7 +393,7 @@ These are tier-2 skills: installed skills outside the plugin map.
 Write their names and descriptions with the Write tool to `<the temporary directory>/bc-team-tier2.json`, as `{"candidates": [{"name": "<name>", "description": "<description>"}]}`, and pass that file with `--tier2-file`.
 Leave `--tier2-file` out when you have no candidates or no outputs.
 A plan brief's file holds only `candidates`, and a results brief's file only `outputs`: `team-brief` refuses the other key.
-Write the file again before each `team-brief` call that takes it, since you delete it after each call.
+Write the file again before each `team-brief` call that takes it, since `bc.py` deletes it after each call.
 
 ```bash
 # substitute every value below — these are shapes, not answers
@@ -427,11 +418,6 @@ When it names a `--gap-card` command, run `team-answers --gap-card` with the ite
 # substitute every value below — these are shapes, not answers
 uv run "${CLAUDE_PLUGIN_ROOT}/lib/bc.py" team-brief --case '/srv/acme/business-cases/acme-notes' \
   --analyst 'case-pricing-analyst' --items 'BC-WTP,BC-PACKAGING' --kind plan --tier2-file "<the temporary directory>/bc-team-tier2.json"
-```
-
-```bash
-# substitute every value below — these are shapes, not answers
-rm -f "<the temporary directory>/bc-team-tier2.json"
 ```
 
 ```bash
@@ -492,19 +478,29 @@ Tell the person, in plain words, each run that `team-run` prints as `gap`: the a
 
 **The cards.** Ask cards only when `team-brief --status` lists no plan without a reply.
 Then write `{"answers": []}` with the Write tool to `<the temporary directory>/bc-team-answers.json` and run `team-answers`: it merges the checked plans.
-It prints the card record's path, the answers file's path, and `open <key>` for each open card.
-Read each open card in the card record: its header, question, options and `blocks`.
+It prints the card record's path, the answers file's path, a `say` line until code has recorded an answer or a skip for a card of the case, and a line for each open card: `open <key>` for a card not asked yet, `again <key>: <reason>` for a card that it asks again, and `waits <key>: <key>` for a card that waits for a "Your words" card.
+Read each card that an `open` or `again` line names in the card record: its header, question, options and `blocks`.
 Ask at most four cards at a time, `blocks: now` first.
 That is one `AskUserQuestion` call with up to four questions.
 Ask each with `AskUserQuestion`, with the card's header, question, option labels and option descriptions as the card holds them, in the card's order.
+Ask the question with each sentence that the card holds: on an analyst's card, the first sentence says why the case asks it, and the person needs it to answer. Add no reason of your own to a card.
 In a card's question and option descriptions, say an item's title in place of its ID; never change an option label, since code matches the label.
+Before you ask the cards, tell the person the text after `say: ` of each `say` line, in its exact words.
 Pass every answer a card returns, `[No preference]` included.
-When the person types free text on a card, tell them which option you read it as and ask the card again.
-Write each answer, as the card returned it, to `<the temporary directory>/bc-team-answers.json`, as `{"answers": [{"key": "003:c1", "answer": "<the text the card returned>"}]}`, and run `team-answers` again.
-A key is the one `open` printed: `<brief NNN>:<id>` for an analyst's card, `code:<n>` for a card code made.
+Write each answer, as the card returned it, to `<the temporary directory>/bc-team-answers.json`, as `{"asked": ["003:c1", "003:c2"], "answers": [{"key": "003:c1", "answer": "<the text the card returned>"}]}`, and run `team-answers` again.
+In `asked`, put the key of each card that you asked in the call, also each card that is not in the result: the result leaves out a card that the person skipped, and code records each card in `asked` with no answer as skipped.
+When the person closes the call with Esc, the result says that the tool use was rejected: write nothing for it.
+A result that says that the person did not answer the questions is a skip of each card of the call.
+Code reads an option label that the person typed at the start of the text, followed by a comma or another mark, as that option, and keeps the whole text as the person's note. It prints `read <key>: <label>`: tell the person which option it recorded.
+For each other text the person typed on a card, add one field to that card's entry: `"reading": "<the option label you read the text as>"`, or `"why": "<why no option fits the text>"`. `team-answers` refuses free text with neither field. Never record your reading as the answer.
+For each reading, `team-answers` makes a card headed "Your words" and prints `open` for it, and `waits <key>: <its key>` for the card it asks about.
+Tell the person, in one line for each card, which option you read their text as. Then ask the "Your words" cards, up to four in one `AskUserQuestion` call. Do not ask the cards they ask about again, because each "Your words" card asks for its card.
+`team-answers` prints `again <key>: <reason>` for each card that it asks again. Ask each such card on its own, in one `AskUserQuestion` call, and first tell the person the reason that line gives. Do not tell the person that they can skip the card, because a skipped card comes back with the same `again` line. When the person cannot choose, tell them that they can pick the option nearest to their view and add their note after a comma.
+Ask only the cards that `open` or `again` names: a card that the person skipped and that neither names waits for the after-cap rule.
+A key is the one `open` or `again` printed: `<brief NNN>:<id>` for an analyst's card, `code:<n>` for a card code made.
 A `last ask` card is a hard-to-undo card the person left unanswered when the plan rounds ended, which gets one more ask.
-A `held` card is one code never fills: a conflict card, a card answered in free text, or a hard-to-undo card skipped or answered in free text on its last ask, so only the person's pick closes it.
-`team-brief --status` also lists each `held` card and each `last ask` card: ask each of them again.
+A `held` card is one code never fills: a conflict card, a card answered in free text with no reading the person confirmed, or a hard-to-undo card skipped or answered in free text on its last ask, so only the person's pick, or a reading the person confirmed, closes it.
+`team-brief --status` also lists each `held` card and each `last ask` card: run `team-answers` with `{"answers": []}`, and ask each card that it prints as `again`, with its reason.
 A run is held by an open card when a card that names its command or sets one of its command's inputs is still open, so that command gets no block.
 A `blocks: later` card is due once every run its plan named has ended or is held by an open card: ask it then, the same way.
 
@@ -514,23 +510,20 @@ uv run "${CLAUDE_PLUGIN_ROOT}/lib/bc.py" team-answers --case '/srv/acme/business
   --answers-file "<the temporary directory>/bc-team-answers.json"
 ```
 
-```bash
-# substitute every value below — these are shapes, not answers
-rm -f "<the temporary directory>/bc-team-answers.json"
-```
-
 Code makes some cards itself, and you ask them as you ask the others.
 A card headed "Run again?" asks whether to run a command again that already has a result: "run it again" starts a new run, and "use the earlier result" keeps the old one.
 A card headed "Which case?" asks whether a result file that names no case belongs to this case.
 A card headed "Missing" asks whether to go on without an item that has no result yet, or to wait for it.
 None of them has a recommended option: say what each option does.
+A card headed "Your words" asks whether your reading of the person's text is right: only its option "yes, record it" records that reading.
 A card headed "Conflict" offers the different values two cards set for one input, and may have a recommended option.
 After `team-answers --case-card` or `--gap-card`, write `{"answers": []}` to `<the temporary directory>/bc-team-answers.json` and run `team-answers --answers-file`: it prints the newest card record and the new card's `open` key.
 
 **The runs.** After each call, `team-answers` prints, for each command to run, `subagent_type:` with the route and a `plugin-run` block, or a line for the person.
 Show the person each line `team-answers` prints beside a block before you dispatch it.
 Dispatch each route with the `Agent` tool, with `subagent_type` set to the route `team-answers` printed and the block in the prompt, copied as printed.
-The two routes `competitive-intelligence:discover` and `competitive-intelligence:analyze` are skills. Start each with the `Skill` tool in this conversation, with the route as `skill` and the block, copied as printed, as `args`, because the skill dispatches its own agents.
+The seven routes `competitive-intelligence:discover`, `competitive-intelligence:analyze`, `jtbd-market-discovery:discover`, `jtbd-market-discovery:wtp-check`, `gtm:marketing-launch-runner`, `gtm:marketing-brand-runner` and `gtm:marketing-funnel-runner` are skills. Start each with the `Skill` tool in this conversation, with the route as `skill` and the block, copied as printed, as `args`, because the `Agent` tool cannot start a skill.
+A skill runs in this conversation, so the end of the skill is not the end of your turn. When the skill has written its result file, go on at once in the same turn: run `team-run --done` with its `run_id`, and then start the next run or ask the next card. Do this also when the text of the skill says to stop or to end the reply with the path of the result file, because that text is for the skill. A new turn does not have the grants of this command, but the hook of this plugin still approves each exact quoted `bc.py` call and the `Skill` call of each route with its block, copied as printed, as `args`, also after a dispatch in the background has ended the turn.
 Start the next run, or ask the next card, only after this run has ended.
 That rule is for routes: while one runs, start no other run and ask no card, but analysts may run alongside it, up to three at once.
 When `team-answers` prints error lines in place of a block, do the next step a line names; when none names one, tell the person, dispatch nothing for that command, and take the items whose plan named it to step 4.
@@ -541,7 +534,7 @@ Run `team-brief`, `team-answers` and `team-run` one at a time, never two in one 
 When one is refused because another team call wrote the same call number, run it again.
 When `team-brief`, `team-run` or `team-answers` is refused and the refusal names no next step, tell the person the cause in plain words and take the items it concerns to step 4.
 
-The person runs `value-ip:analyze` and `product-finance:cost-coverage` themselves. `value-ip` is an optional plugin from outside this marketplace: ask the person to run it only when `installs` reports it `available`.
+The person runs `value-ip:analyze` and `product-finance:cost-coverage` themselves. `value-ip` is an optional plugin of this marketplace: ask the person to run it only when `installs` reports it `available`.
 For each, `team-answers` prints no block but a line that asks the person to run it: show it to them, and wait until they say it has finished.
 Then find its result file, the newest in that plugin's `.<plugin>/results/` folder at the git root, and run `team-answers --case-card` with it.
 Ask the card it makes.
@@ -566,11 +559,6 @@ A checked `results` reply becomes evidence pages with `evidence --from-result`, 
 # substitute every value below — these are shapes, not answers
 uv run "${CLAUDE_PLUGIN_ROOT}/lib/bc.py" team-brief --case '/srv/acme/business-cases/acme-notes' \
   --analyst 'case-pricing-analyst' --items 'BC-WTP,BC-PACKAGING' --kind results --tier2-file "<the temporary directory>/bc-team-tier2.json"
-```
-
-```bash
-# substitute every value below — these are shapes, not answers
-rm -f "<the temporary directory>/bc-team-tier2.json"
 ```
 
 #### 5. Evidence pages
@@ -598,11 +586,6 @@ each item has now.
 # substitute every value below — these are shapes, not answers
 uv run "${CLAUDE_PLUGIN_ROOT}/lib/bc.py" evidence --case '/srv/acme/business-cases/acme-notes' \
   --page-json "<the temporary directory>/bc-evidence.json"
-```
-
-```bash
-# substitute every value below — these are shapes, not answers
-rm -f "<the temporary directory>/bc-evidence.json"
 ```
 
 ```bash
@@ -706,19 +689,9 @@ uv run "${CLAUDE_PLUGIN_ROOT}/lib/bc.py" figure --case '/srv/acme/business-cases
 
 ```bash
 # substitute every value below — these are shapes, not answers
-rm -f "<the temporary directory>/bc-figures.json"
-```
-
-```bash
-# substitute every value below — these are shapes, not answers
 uv run "${CLAUDE_PLUGIN_ROOT}/lib/bc.py" mark --case '/srv/acme/business-cases/acme-notes' \
   --ref 'FIG-004' --as confirmed --question-file "<the temporary directory>/bc-question.txt" \
   --answer-file "<the temporary directory>/bc-answer.txt"
-```
-
-```bash
-# substitute every value below — these are shapes, not answers
-rm -f "<the temporary directory>/bc-question.txt" "<the temporary directory>/bc-answer.txt"
 ```
 
 ```bash
@@ -765,11 +738,6 @@ uv run "${CLAUDE_PLUGIN_ROOT}/lib/bc.py" decide --case '/srv/acme/business-cases
   --kind propose_exclusion --role proposer --question-file "<the temporary directory>/bc-question.txt" \
   --option propose --option leave_open --choice propose --reason-file "<the temporary directory>/bc-reason.txt" \
   --subject-type figure --subject 'FIG-007'
-```
-
-```bash
-# substitute every value below — these are shapes, not answers
-rm -f "<the temporary directory>/bc-question.txt" "<the temporary directory>/bc-reason.txt"
 ```
 
 #### 6. Strategic decisions and conditions
@@ -890,19 +858,9 @@ uv run "${CLAUDE_PLUGIN_ROOT}/lib/bc.py" register --case '/srv/acme/business-cas
 
 ```bash
 # substitute every value below — these are shapes, not answers
-rm -f "<the temporary directory>/bc-entry.json"
-```
-
-```bash
-# substitute every value below — these are shapes, not answers
 uv run "${CLAUDE_PLUGIN_ROOT}/lib/bc.py" mark --case '/srv/acme/business-cases/acme-notes' \
   --ref 'SD-006' --as confirmed --question-file "<the temporary directory>/bc-question.txt" \
   --answer-file "<the temporary directory>/bc-answer.txt"
-```
-
-```bash
-# substitute every value below — these are shapes, not answers
-rm -f "<the temporary directory>/bc-question.txt" "<the temporary directory>/bc-answer.txt"
 ```
 
 For the second `mark` call, the question file is written again and holds, for example:
@@ -919,11 +877,6 @@ uv run "${CLAUDE_PLUGIN_ROOT}/lib/bc.py" condition --case '/srv/acme/business-ca
 
 ```bash
 # substitute every value below — these are shapes, not answers
-rm -f "<the temporary directory>/bc-condition.json"
-```
-
-```bash
-# substitute every value below — these are shapes, not answers
 uv run "${CLAUDE_PLUGIN_ROOT}/lib/bc.py" mark --case '/srv/acme/business-cases/acme-notes' \
   --ref 'C-002' --as unsupported --question-file "<the temporary directory>/bc-question.txt" \
   --answer-file "<the temporary directory>/bc-answer.txt"
@@ -931,18 +884,8 @@ uv run "${CLAUDE_PLUGIN_ROOT}/lib/bc.py" mark --case '/srv/acme/business-cases/a
 
 ```bash
 # substitute every value below — these are shapes, not answers
-rm -f "<the temporary directory>/bc-question.txt" "<the temporary directory>/bc-answer.txt"
-```
-
-```bash
-# substitute every value below — these are shapes, not answers
 uv run "${CLAUDE_PLUGIN_ROOT}/lib/bc.py" note --case '/srv/acme/business-cases/acme-notes' \
   --note-json "<the temporary directory>/bc-note.json"
-```
-
-```bash
-# substitute every value below — these are shapes, not answers
-rm -f "<the temporary directory>/bc-note.json"
 ```
 
 ```bash
@@ -981,13 +924,12 @@ of these four branches:
   write was refused, so no reply exists): if the judge returned no JSON,
   there is nothing to copy, so run `brief` for a new brief and run the judge again. Never write a reply
   yourself, because only the judge writes a reply. Otherwise use the temporary directory: run
-  `uv run "${CLAUDE_PLUGIN_ROOT}/lib/bc.py" temp-dir` again only if you no longer have the path. Write the JSON the judge
+  `uv run "${CLAUDE_PLUGIN_ROOT}/lib/bc.py" temp-dir --case "<case folder>"` again only if you no longer have the path. Write the JSON the judge
   returned, with the Write tool, to
   `<the temporary directory>/bc-coach-copy-NNN.json`, with the NNN of the file `brief` printed,
   where `<the temporary directory>` is the absolute path `temp-dir` printed,
   and never a path holding `$`, because a `$` path is a shell variable and Claude Code asks about each call that holds one. Then run
   `uv run "${CLAUDE_PLUGIN_ROOT}/lib/bc.py" save-report --brief "<brief path>" --case "<case folder>" --coach-copy "<the temporary directory>/bc-coach-copy-NNN.json"`.
-  Then delete that file with `rm -f "<the temporary directory>/bc-coach-copy-NNN.json"`, whatever the exit code.
   If that call is refused because the file is inside a business-case folder, you did not write it to the temporary directory: never move it, write it again there.
   Tell the user, in these words: "This report was copied by me, not saved
   by the independent review. It reads only the case files, not our
@@ -1089,11 +1031,6 @@ uv run "${CLAUDE_PLUGIN_ROOT}/lib/bc.py" decide --case '/srv/acme/business-cases
   --shown 'F-0a1b2c3d4e' --cite judge/report-002.json
 ```
 
-```bash
-# substitute every value below — these are shapes, not answers
-rm -f "<the temporary directory>/bc-question.txt" "<the temporary directory>/bc-reason.txt"
-```
-
 For the second, a grouped question about absent categories. Its question
 file is written again for each record from it:
 
@@ -1108,11 +1045,6 @@ uv run "${CLAUDE_PLUGIN_ROOT}/lib/bc.py" decide --case '/srv/acme/business-cases
   --option fix --option accept --option waive --choice fix --reason-file "<the temporary directory>/bc-reason.txt" \
   --subject-type finding --subject 'F-5e6f7a8b9c' \
   --shown 'F-5e6f7a8b9c' --shown 'F-1d2e3f4a5b' --cite judge/report-002.json
-```
-
-```bash
-# substitute every value below — these are shapes, not answers
-rm -f "<the temporary directory>/bc-question.txt" "<the temporary directory>/bc-reason.txt"
 ```
 
 A decision on a proposal names the proposal by its own decision ID: the
@@ -1132,11 +1064,6 @@ uv run "${CLAUDE_PLUGIN_ROOT}/lib/bc.py" decide --case '/srv/acme/business-cases
   --subject-type proposal --subject 'D-004' --item 'BC-CANNIBALISATION' --shown 'D-004'
 ```
 
-```bash
-# substitute every value below — these are shapes, not answers
-rm -f "<the temporary directory>/bc-question.txt" "<the temporary directory>/bc-reason.txt"
-```
-
 A decision on an exclusion proposal passes no `--item` and no `--cite`. The
 question file holds, for example:
 
@@ -1150,11 +1077,6 @@ uv run "${CLAUDE_PLUGIN_ROOT}/lib/bc.py" decide --case '/srv/acme/business-cases
   --kind approve_exclusion --role funder --question-file "<the temporary directory>/bc-question.txt" \
   --option approve_exclusion --option reject_exclusion --choice approve_exclusion \
   --reason-file "<the temporary directory>/bc-reason.txt" --subject-type proposal --subject 'D-007' --shown 'D-007'
-```
-
-```bash
-# substitute every value below — these are shapes, not answers
-rm -f "<the temporary directory>/bc-question.txt" "<the temporary directory>/bc-reason.txt"
 ```
 
 When every finding and proposal of the batch has its decision, go to step 9.
@@ -1186,7 +1108,8 @@ They never decide when the loop ends; only their findings do, and step 8 decides
 When `status` prints a line under `funding_changes:`, tell the user what it says in plain words and ask the user which to do: restore the changed file (the user puts it back as it was when the funder decided), or run the independent review again (step 7) and record a new funding decision (step 10); when the case changed, the funder decides again (step 10).
 
 If the status says `stopped_by_budget: yes`, write the handoff with
-`handoff --mode interactive`, which records that status, and then stop.
+`handoff --mode interactive`, which records that status, write the pages of the case graph with the `publish` call below, and then stop.
+Ask nothing about the pages, because the case is not finished: they stay `draft`.
 Tell the user that this session has used its independent reviews, and
 that the case resumes from its files in a new session.
 End with the line `DONE: business-case`, as an automated run does: the handoff's status, `stopped_by_budget`, says the case is not finished.
@@ -1199,6 +1122,11 @@ uv run "${CLAUDE_PLUGIN_ROOT}/lib/bc.py" status --case '/srv/acme/business-cases
 ```bash
 # substitute every value below — these are shapes, not answers
 uv run "${CLAUDE_PLUGIN_ROOT}/lib/bc.py" handoff --case '/srv/acme/business-cases/acme-notes' --mode interactive
+```
+
+```bash
+# substitute every value below — these are shapes, not answers
+uv run ${CLAUDE_PLUGIN_ROOT}/scripts/bc_graph.py --root '/srv/acme' publish --case 'business-cases/acme-notes'
 ```
 
 #### 10. Funding decision
@@ -1224,16 +1152,22 @@ uv run "${CLAUDE_PLUGIN_ROOT}/lib/bc.py" decide --case '/srv/acme/business-cases
 
 ```bash
 # substitute every value below — these are shapes, not answers
-rm -f "<the temporary directory>/bc-question.txt" "<the temporary directory>/bc-reason.txt"
-```
-
-```bash
-# substitute every value below — these are shapes, not answers
 uv run "${CLAUDE_PLUGIN_ROOT}/lib/bc.py" handoff --case '/srv/acme/business-cases/acme-notes' --mode interactive
 ```
 
+Then write the pages of the case graph:
+
+```bash
+# substitute every value below — these are shapes, not answers
+uv run ${CLAUDE_PLUGIN_ROOT}/scripts/bc_graph.py --root '/srv/acme' publish --case 'business-cases/acme-notes'
+```
+
+When `publish` exits 0 and prints no `PRIVATE:` line, ask the user one question with AskUserQuestion: "Learn these results?", with the options "Yes" and "No".
+On "Yes", load the skill `business-case:learn` with the Skill tool, and give it the `case_page` that `publish` printed: the user confirms the pages of the case, and they become `stable`.
+On "No", the pages stay `draft`.
+
 Then give the output summary: the case file, the evidence pages, the
-latest report of the independent review, the decision record and the funding decision, each
+latest report of the independent review, the decision record, the funding decision and the page of the case in the graph, each
 with its path. End with the line `DONE: business-case`.
 
 ## Rules
@@ -1242,6 +1176,7 @@ with its path. End with the line `DONE: business-case`.
 - The two exceptions are the judge's own reply, which only the judge writes, and each analyst's reply, which only that analyst writes, to the `team/reply-NNN.json` its brief names.
 - Never write, copy, move or edit anything in the case folder, `judge/` included, with Write, Edit or Bash, because only `bc.py` records a change. A coach copy goes outside the case folder, and only the fallback in step 7 saves it.
 - In a bash command, write only to the temporary directory `temp-dir` printed, `/dev/null`, `/dev/stdout` or `/dev/stderr`. Write every other file through `bc.py`.
+- Never write a page of the case graph with Write or Edit, because only `bc_graph.py publish` writes the pages, and it writes them from the case folder.
 - Never pass coaching text to the judge, because the independent review reads only the case files. Start the judge only with `Agent`, and pass the text of the file that `brief` wrote.
 - Every decision comes from an explicit answer by the user.
 

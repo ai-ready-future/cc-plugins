@@ -1,0 +1,209 @@
+# Changelog
+
+## 0.13.0
+
+- Plan explains PRD concepts and other references in plain English in all user-facing text, including published GitHub issue and board text. Only Milestones, Features, and Stories show IDs, each with its English title.
+- Saved references and internal helper results keep the actual source IDs, paths, and hashes. Questions and saved prose do not expose those IDs. GitHub's hidden publication markers and existing bindings stay intact.
+- Publication reads the PRD to describe source references and includes that evidence in its preview fingerprint. A changed source needs a fresh accepted preview, including after a partial publication.
+- Publication uses Mistune to read Markdown. It preserves external link destinations, ordinary project files, and code contents, including code in quotes and lists. It resolves reference-style source links, complete imported Run IDs, relative PRD links, and bare source filenames. Markdown formatting can change; stored bodies stay unchanged. HTML text and links follow the display rule; HTML code keeps its contents. Issue titles remain plain text. Ordinary-word aliases stay as English words in prose. Source paths resolve as whole paths, and imported headings keep one title.
+- Publication resolves escaped source IDs and sibling filenames. It keeps brackets in titles from breaking links. Bare source filenames must match one page, and parent-relative paths into PRD folders identify PRD sources.
+- Publication reads references across text formatting and supports lowercase source aliases. It keeps footnotes and HTML code contents. Requirement lists escape source titles, and an unclosed HTML source link stops publication before a write.
+- Publication keeps unrelated text formatting when it replaces a split reference. Comments cannot hide a visible reference. URL text keeps its characters, encoded source paths resolve, and work IDs use the same case lookup as Plan.
+- Publication reads titles as plain text and shares Markdown definitions between descriptions and bodies. Existing PRD indexes have readable names and enter the preview evidence. Character references follow Markdown rules, external destinations receive one decode, and HTML text tags cannot hide references.
+- Publication reads bare URLs before Markdown formatting. Source destinations resolve with fragments, query strings, and dot segments. External destinations remain unchanged.
+- Ordinary source aliases resolve in link destinations without changing prose. Web addresses that start with `www.` keep their text. Braces remain outside source paths, and malformed external links do not cause source parsing errors.
+- Inline HTML source labels keep literal punctuation. Repository-root PRD paths and ordinary Plan aliases resolve. References split across external link labels become readable text, and the links keep their destinations.
+- Math expressions keep their contents, and independent footnotes use distinct keys. HTML anchors preserve complete references and external destinations. Plan aliases follow Plan's case lookup. Imported headings keep one readable title.
+- Adjacent source paths resolve separately. Generated footnotes avoid definitions in human text outside the managed section. Literal dollar signs in source labels do not become math.
+- Email addresses keep their text and literal punctuation. Unused aliases do not stop publication or replace actual item IDs. Missing PRD links remain source references after normalization. Human text outside the managed section can still use external link definitions from Plan text. A local source link in that text stops publication until it has an external destination.
+- Publication stops for a missing or ambiguous source that Plan data or the PRD names (a trace, a link, a path with a PRD prefix or `../`), and for a title that cannot describe the reference without a cycle. The error names the record and the reference. An ID that no Plan record, PRD page or alias holds (for example `RUN-01` or `MILESTONE-1` in an example) and a bare path such as `questions/QUESTION-06.md` in prose or code stay text.
+- Publication reads a text of 100 KB in linear time. A run of `|`, `&#` or `../` took minutes in the store lock before (issue 3088). An email local part of more than 64 characters, a URL scheme of more than 31 characters and a run of more than 16 `../` steps are not read as one reference.
+- A minor step: publication needs the PRD bundle. Earlier versions could publish without that evidence.
+
+## 0.12.0
+
+The wait after a rate limit of `github apply` is in GitHub time (PLAN-STORY-648).
+
+A minor step: a new stop of a run that works today. With a machine clock less than 30 seconds ahead of GitHub, a GitHub wait a little more than 60 seconds was shorter on the machine clock, so apply waited and ran the call again. Now the call ends with `rate-limit`.
+
+- The wait: the `retry-after` seconds, else `x-ratelimit-reset` minus GitHub time now, plus 30 seconds, else 60 seconds. GitHub time now is the newest valid `Date` of the call plus the seconds that passed on this machine since that reply. The machine clock is used only when no reply of the call has a valid `Date`.
+- 1 method, `Gh.rate_wait`, computes the wait when the retry of a call, the retry of a refused create, and `next_at` use it.
+- `next_at` of a call that ends with `rate-limit` is a UTC time on the clock of this machine: the machine time at the end of the call plus the wait. `references/cli.md` says that a caller on the same machine compares it with its own clock.
+
+## 0.11.1
+
+The error scrub removes a secret pair and a user and password with no scheme (PLAN-STORY-691, issue 3026).
+
+- The scrub replaces the value of a `NAME=value` pair whose name holds `pass`, `pwd`, `secret`, `token`, `key`, `cred`, `auth`, `cookie` or `session` (any case) with `<secret>`, and keeps the name. A name with no such word stays.
+- The scrub replaces the user and password of an address with no scheme (`root:pw@tcp(host)/db`) with `<credentials>@`.
+- The text of a failed `bd` command is scrubbed before its cut at 1200 characters, so the cut cannot split a secret from the form that the scrub finds. Other paths stay in the error line.
+- Forms that stay out: a pair with a space around `=`, a `name: value` pair, a JSON pair, an option with a space, a header, a password with `/` or a space, and a user with no colon.
+
+## 0.11.0
+
+`github apply` takes a `Date` header only when it is within 1 day of the machine clock, so a far-future `Date` cannot make a duplicate issue (PLAN-STORY-650, issue 2852).
+
+A minor step: a machine clock that is more than 1 day off GitHub time now gets the marker read with no time stop, which can reach the stop of 100 pages where 0.10.0 read 1 page.
+
+- The bound and the bad `Date`: a `Date` that is more than 86,400 seconds (1 day) ahead of the machine wall clock or behind it is a bad `Date`. The newest earlier `Date` of the call in the bound gives the mark. When there is none, the mark is null, and the marker read has no time stop (at most 100 pages).
+- The saved mark: the marker read treats a pending mark that is more than 1 day ahead of the machine clock as null. Plan 0.10.0 and earlier can have saved such a mark from a far `Date`.
+- The limit: a `Date` that does not come from the clock of GitHub (a proxy, a wrong `GH_HOST` server) and is more than 120 seconds ahead of it, but within the bound, still makes the mark late. Apply can then make a second issue, and the call ends with "issue binding and markers are ambiguous". `references/cli.md` names this limit.
+
+## 0.10.0
+
+A part of `github apply` checks the writes of the earlier part (PLAN-STORY-676, issue 2971).
+
+A new stop of a run that works today: a part that returned `complete: false` with `stopped: part-limit` can now end with a verification error. So this is a minor step.
+
+- A call that ends before its check read saves, under `unverified` in its checkpoint, the digests of the keys of each item whose writes it sent completely.
+- The start read of the next call checks each saved key 1 time. When the board shows the value from before the write, the call ends with the verification error of 0.6.2 and sends no write. When the board shows another value (a person's edit, or a value that GitHub changed), the call writes the Plan value again and saves the key again. A call that starts its own check read removes the saved keys.
+- The check read, the saved keys and the check of the earlier part use 1 view of the values (`_view`), with the texts and the order of 0.6.2.
+- 2 more tests keep the close reason compare of the check read (issue 3021).
+
+## 0.9.0
+
+`check` gives no false milestone warning, and `accept-drift` records the accept of a reviewed requirement drift (PLAN-STORY-620, D-9107, D-9239).
+
+A minor step: `link` refuses a call that works on the version before, and `accept-drift` is a new command.
+
+- The milestone compare of `check`: a bare ID (`MILESTONE-03`) and a `/milestones/` path of the same milestone are 1 milestone, so a Story under a parent with the same milestone gives no "milestone differs from its parent" warning. A Story with another milestone, or with none, still gives it. The stored values do not change.
+- `accept-drift ID TARGET --actor ACTOR [--approved-by REF]` stores the hash of now in the trace whose PRD page changed. The history event `accept-drift` keeps the actor, the approval, the page and both hashes. A `human:` actor needs no approval. An `agent:` actor needs `--approved-by` with a hitl card link or a D-id. The automatic backup push follows it, as it follows `link`.
+- `link ID traces TARGET` refuses a page that the item already traces with another hash, and its message names `accept-drift`. A re-link with the same hash works. Unlink, then link, still replaces a trace with no approval: this 2-call path stays (D-9293, D-9300), and `references/cli.md` says so.
+- `check` gives no drift warning for an item whose state is `cancelled`. The state is read at each run, so an item that leaves `cancelled` shows its drift again. `done` and `released` keep the warning, and a missing page is an error in each state.
+
+## 0.8.0
+
+The automatic backup push holds the store lock for at most the lock budget, backs off after failed pushes, and keeps a scrubbed error (PLAN-STORY-675, D-9251).
+
+A minor step: an automatic push can be skipped where 0.7.0 ran it, a status read has 1 more key, and `backup` has 1 more option.
+
+- The lock budget: a content write and its automatic push hold the store lock for at most `PLAN_LOCK_TIMEOUT` minus 20 seconds (100 seconds by default). The push gets the time that is left, at most `PLAN_BACKUP_TIMEOUT`. With less than 10 seconds left, Plan makes no Dolt commit and no push, and the data stays pending. A skip is not a failed push: it starts no pause, and its warning on stderr starts with `backup push skipped` (a failed push gives `backup push failed`). The error in the result starts with `push skipped:` as before.
+- The pause after failed pushes in a row doubles: 60, 120, 240, 480, 960, 1920, then 3600 seconds. `PLAN_BACKUP_RETRY` sets the first pause, and `0` sets no pause. A good push ends the series. A state file of 0.7.0 with a failed push counts as 1 failure. The count stops at 64 (and the doubling at 12 steps), so a long outage or a state file with a huge count never makes a write raise an error (issue 3010).
+- A push that reaches its time limit gives the cause from Plan: `push reached its time limit of N seconds` (whole seconds), the time of the last good push, and the hint `backup --timeout SECONDS`. `bd` writes no text before the stop, so no `bd` text is lost.
+- The error text of a push, in `last_error`, in the result of a write and in the error line of `plan.py`, has no user and password of a URL, no GitHub token, and no home path. The 2 places that keep a text (`last_error` and the result of a write) also remove each other absolute path. The error line of `plan.py` keeps a path outside the home folder, because it can name the file to fix.
+- Security (issues 2994 to 2997 and 3010): a `last_error` that an older push saved is scrubbed at read; the `url` of a good manual `backup` has no password (a plain ssh user such as `git@host` stays); the scrub takes linear time on a long text; the user part of a URL ends at the last `@` before the first `/`, so a password with a raw `@` is hidden. A password with a raw `/` or a space stays a known limit.
+- `status ID` has the `backup` block of `describe` when the profile has a `backup` block. The result of a write whose push failed or was skipped has `pending` and `last_push_at`.
+- `backup --timeout SECONDS` (1 to 3600) sets the limit of 1 manual push, with no lock budget. Use it to send a backlog that an automatic push cannot send, because a push that stops at its limit sends nothing. `--timeout` with `--auto` is refused.
+
+## 0.7.0
+
+The final part of `github apply` ends in a time budget, makes 1 Dolt commit, and frees the lock (PLAN-STORY-674).
+
+A new stop of a run that works today: a `--part` call that ended with `complete: true` on 0.6.2 can now end with `complete: false` and `stopped: part-limit`. So this is a minor step.
+
+- The part budget: with `--part`, `apply` starts no write and no binding after 90 seconds from its start (`PART_SECONDS`). A binding starts only when the longest binding of the call can still end inside the budget. The first write or the first binding of a call always starts, so each part makes progress. The stop word is `part-limit`, so `sofa-publish` needs no change.
+- The check read is not made again in a call with no GitHub write: that call uses its start read as the check read. A part that has only bindings left reads the board 1 time, not 2 times.
+- On a large board, a part that sends a GitHub write leaves the check read to the next part, because the check read does not fit in the budget. Such a part returns `bindings_left: null`.
+- 1 checkpoint for each binding of the check read, not 2. The recovery of a stopped binding is the same.
+- 1 Dolt commit for each apply, not 1 commit for each store write. The writes stay in the Dolt working set until the lock ends. A call that ends with an error also commits. A stop (an interrupt) makes no commit, and the next commit of any Plan command records the writes. A failed commit is a warning: the output gets `store_commit` and stderr gets a warning, and the exit code does not change.
+- The record `last` of a part that ends with `complete: false` has the key `complete: false`. The replay check reads only a complete record, so a record of 0.6.2 with no `complete` key replays as before.
+- The result gets the new key `bindings_left`, and `progress` gets the key `bindings`. `items_left` now also counts the bindings that the check read found.
+- Limit: on a large board, a part that sends a GitHub write makes no check read, so a write that GitHub takes and does not keep gives no verification error (issue 2971). The sign is `items_left` that does not fall across parts with writes.
+
+## 0.6.2
+
+The board read and the marker read count a marker only in an item that the configured writer made (issue 2901).
+
+A patch step: it adds no stop to a run that works on 0.6.1, and it removes 3 stops that an item of another account gave.
+
+- The 2 reads that match a marker are the board read (at the start of `preview` and `apply`) and the marker read (the read back after a failed reply, the retry after a rate limit, and the resolve of a prior create). Each now knows the account that made each issue and milestone: GraphQL `author { login __typename }` and REST `user.login` for an issue, and REST `creator.login` for a milestone. GraphQL gives the login of a GitHub App with no `[bot]` and the type `Bot`, so the code adds `[bot]` for a `Bot`. The compare with the configured writer is exact, as the viewer check of `apply`.
+- An item of another account that holds the marker is skipped: apply does not bind it, does not count it for the 1-match rule, and does not stop for it. The check also covers the legacy marker `<!-- okf: <path> -->`. An account that GitHub does not give (a deleted account) is not the writer.
+- A bound issue keeps its binding with no author check, because a binding is a saved Plan decision. So an imported issue that a person made keeps its binding.
+- The 3 stops that go: "issue binding and markers are ambiguous" for a bound record and a foreign issue with its marker, "duplicate issue markers" for a foreign issue with the marker 2 times, and "a prior create has an unknown outcome" for a foreign issue and the own issue in the wait.
+- Limit: a migration that changes the writer must bind each issue of the old writer first. The marker in an issue of the old writer with no binding no longer counts, so apply creates a new issue.
+- A marker in an issue that a person made, with no binding, is no longer adopted. Apply creates an issue of the writer.
+- Each issue and milestone of the snapshot has the new key `author`, so a preview of 0.6.1 has a fingerprint that 0.6.2 does not give. Apply of that fingerprint ends with "publication fingerprint changed; preview again before writing". `sofa-publish step` makes a new preview before each part, so it is not affected.
+
+## 0.6.1
+
+After a stopped create, the next apply resolves the unknown outcome with the marker read, so a stop by the caller does not need a person.
+
+A patch step: it removes a case that ended the call, and adds none to a run that works on 0.6.0. A resolving apply waits at most 30 seconds, inside the time limit of the caller.
+
+- A create can end with no reply: the caller stops Plan during the create, or GitHub gives a failed reply and the read back finds no issue. The next apply used to end with "a prior create has an unknown outcome; inspect GitHub before recovery". Now it settles the create. When the board read at the start of the call finds the issue with the marker, apply binds it. Else apply waits until 30 seconds have passed since the start of the call (GitHub ends each request after 10 seconds), and then makes the marker read. It binds the 1 issue (or milestone) that holds the marker, or it creates the issue 1 time when no issue holds it. The wait uses a clock that a change of the machine time does not move, so a machine clock that is set back does not make the wait longer (issue 2900).
+- The cases that still end the call keep the old text, with the cause in parentheses after it: more than 1 issue holds the marker, the issue list has more than 100 pages, or the list is invalid. In these cases apply creates nothing, and a person must act. A rate limit of the marker read ends the call with `stopped: rate-limit` and `next_at`, and the next call reads again.
+- A failed reply from GitHub still ends its own call with "create outcome is unknown; no duplicate create will be retried". A caller such as `sofa-publish` still sees `unknown-create` for that call, and a person is still told. The next apply then resolves the create. Only a stop by the caller needs no person.
+- `recover` does not change: it does not read GitHub. After a stop, run `recover`, and then the next apply.
+
+## 0.6.0
+
+A Plan call that its caller stops leaves no `bd` write that can run beside a `recover`.
+
+A minor step: after a stopped backup push, the next Plan call can be refused with `workspace is busy` where 0.5.1 ran it. A `git` process that `bd` started in flight at the stop holds the store lock until it ends. A call that waits `PLAN_LOCK_TIMEOUT` (120 seconds) for the lock is refused with `workspace is busy; no operation started` and changes nothing. Run it again. `lsof <Beads directory>/plan.lock` names the holder.
+
+- The error `workspace is busy; no operation started` now ends with a fixed hint: the store lock is held by another process; run `lsof` on the file `plan.lock` in the Beads directory to find it. The first sentence is the same as before. The hint holds no path and no pid (issue 2890).
+- The `bd` commands of the backup push (`dolt remote list`, `dolt remote add`, `diff`, `dolt commit` and `dolt push`) now stay in the process group of Plan. A stop of that group (the time limit of `sofa_plan.run`, or a Ctrl-C in a terminal) now also stops `bd`. The own time limit of these commands also stops each process below `bd`, also a `git` process that has its own session.
+- Each `bd` child of a command that holds the store lock now holds the lock too. A `SIGKILL` to the group of Plan, or to the Plan process alone, no longer frees the lock while a `bd` or a `git` of that command still runs. A `recover` can then not write beside a push that was stopped.
+- A normal end, and each unwind, still free the lock at once for each holder.
+- A stopped backup push leaves no incomplete Plan write, because the push changes no record. The `recover` after it has nothing to finish.
+
+## 0.5.1
+
+A Plan call that its caller stops leaves no `gh` process that can still write to the board.
+
+- The `gh` child of a GitHub call now stays in the process group of Plan. A stop of that group (the time limit of `sofa_plan.run`, or a Ctrl-C in a terminal) now also stops `gh`. A `SIGINT` to the Plan process alone also stops `gh`. A `SIGTERM` or a `SIGKILL` to the Plan process alone does not: this is a stated limit.
+- The own time limit of a `gh` call now also stops a process below `gh` that left the group.
+- `bd` and `git` do not change: they keep their own session.
+
+## 0.5.0
+
+A refused issue create finds the issue that GitHub made when the machine clock differs from GitHub time.
+
+A minor step: in a call with no valid `Date`, a repository with more than 10,000 issues and pull requests makes the marker read reach the limit of 100 pages. The create then stops with "create outcome is unknown; no duplicate create will be retried" where 0.4.0 created it again.
+
+- The pending mark of a create now uses the `Date` header of the GitHub replies, plus the seconds that passed on this machine since that reply. A machine clock that is more than 120 seconds ahead of GitHub time or behind it no longer gives a second issue and the stop "issue binding and markers are ambiguous".
+- With no valid `Date` in the call, the marker read has no time stop. It reads the whole issue list, at most 100 pages.
+- The saved field `pending_at` keeps its name. It holds GitHub epoch seconds, or `null`.
+
+## 0.4.0
+
+`plan github apply` paces its writes, reads the board once, and reports the real GitHub error.
+
+A minor step: a run with no `--part` now exits 1 when it stops at the hour budget (400 writes in 60 minutes), at a second rate-limit refusal, or at a rate-limit wait of more than 60 seconds. It prints the result JSON with `complete: false`. Run apply again with the same fingerprint, or pass `--part`.
+
+- Each GitHub error now has a kind: `rate-limit`, `secondary-rate-limit`, `timeout`, `http`, `graphql`, `network` or `other`. The message holds the kind, the HTTP status and the `retry-after` seconds. It holds no text of GitHub.
+- Apply keeps 1 second between 2 writes and sends at most 400 writes in 3,600 seconds. The start times are saved in the workspace between calls.
+- A rate-limit refusal waits up to 60 seconds and runs the call 1 more time. A create that is refused is checked by its marker before apply creates it again.
+- A paged GraphQL read gives the cards of the board. It replaces `gh project item-list`, so the date values now match the board and the cap of 1,000 cards is gone.
+- A new card is filled with the item ID that the add returns. Apply reads the full board at most 4 times in 1 call, and 1 more time when a create fails and apply checks for the issue.
+- New options `--part` and `--max-writes N` (1 to 400, default 40) send 1 part of the writes and save a checkpoint. The result has `complete`, `items_left`, `stopped` and `next_at`.
+
+## 0.3.1
+
+The default time limit of one backup push (`PLAN_BACKUP_TIMEOUT`) is 45 seconds, not 15.
+
+A patch step: the change sets 1 default value.
+
+- A push of a 762-record store to GitHub took about 10 seconds (measured on 2026-11-16). A limit of 15 seconds left too small a margin, and a push that reaches the limit is a failed push.
+- The limit stays below the 120-second wait for the store lock.
+
+## 0.3.0
+
+A repository has one factory on one machine. This release removes shared mode. It is a breaking change.
+
+### Removed
+- Shared mode: the `plan-coordination` Git gate, the journal `plan-shared-attempt.json`, the baseline file `plan-shared-baseline.json`, and the shared recovery.
+- The commands `share` and `sync`, the options `setup --shared` and `setup --remote`, and the option `recover --previous-writer-stopped`.
+- The skill `/plan:sync`.
+- The keys `shared`, `distributed_claims`, and `automatic_publish` of `describe`.
+- The reference `references/sharing.md`. `references/single-factory.md` replaces it.
+
+### Added
+- `unshare`: the migration from shared mode. It converts a shared profile and its store to local, with no network call. It keeps `workspace_id`, `control_id`, and each record. Each other command on a shared profile stops with an error that names `unshare`. Run it one time.
+- `backup` and `backup --remote NAME`: one push. It commits pending Dolt changes and pushes the Plan data to `refs/dolt/data` of one Git remote. To restore, run `bd bootstrap` and then `setup`.
+- `backup --remote NAME --auto on|off`: it saves the block `backup` (`remote`, `auto`) in the profile. With `auto` on, Plan pushes after each content write: `new`, `set`, `body`, `link`, `unlink`, `assign`, `status`, `migrate --apply`, `github configure`, `github apply`, and a `recover` that repairs a record. No push follows a claim command or a read.
+- A failed push does not fail the write. The result gets `backup: {pushed: false, error}`, stderr gets one warning line, and the state file beside the profile records `pending` and `last_error`. The next push sends all the data. `PLAN_BACKUP_TIMEOUT` sets the time limit of one push (default 15 seconds).
+- `describe` shows `backup`: `remote`, `auto`, `pending`, `last_push_at`, `last_error`.
+- `PLAN_LOCK_TIMEOUT` sets the wait of a command for the store lock in seconds.
+- After a failed push, Plan makes no automatic push for 60 seconds (`PLAN_BACKUP_RETRY`). A write in that time is saved and gets `pushed: false` with `push skipped`. With a remote that did not answer and no pause, 11 of 21 parallel commands stopped with `workspace is busy`.
+- `unshare` makes the remote of the shared block the backup remote, with `auto` on.
+
+### Changed
+- `recover` repairs only a record with an incomplete write or a changed native field or link. Before, it wrote each record again. `recovered` lists only the repaired IDs.
+- `check` reads the store one time, not two times. A write that does not change the links of a record reads those links one time, not two times.
+- Each result keeps the key `saved` with the value `local`.
+- A command waits 120 seconds for the store lock, not 20 seconds. With 20 seconds, 3 of 8 parallel writes on a store of 762 records stopped with `workspace is busy`.
+
+### Not changed
+- Claims, `github configure`, `github preview`, and `github apply` work as before. `github apply` still refuses a `gh` login that is not the configured writer.
+- An actor name can be `agent:<station>` or `agent:<instance>.<station>`.

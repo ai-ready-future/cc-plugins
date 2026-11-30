@@ -3,6 +3,42 @@
 All notable changes to relay are documented here. This project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## 5.5.5 — 2026-11-17
+
+### Fixed
+- `bg-cleanup.sh` and `refine-trend.sh` run on the stock macOS shell (bash 3.2) and its awk (BSD awk). `bg-cleanup.sh` keeps the verdict of each session in an indexed array, not an associative array, so it no longer stops before it deletes, keeps or reports a session. `refine-trend.sh` gives the column paths to awk in the environment variable `_RELAY_TREND_COLPATHS`, not in a `-v` value with a new line, so the `# section` table prints on macOS (STORY-537).
+- `refine-trend.sh` exits 1 when an awk step fails. It prints 1 line on stderr, `[relay] error: refine-trend.sh: the awk step <step> failed (exit <code>)`, and nothing on stdout. Before, it printed a report with no `# section` table and exited 0. `<step>` is `lookback`, `section-stream` or `section-pivot`. The caller `refine-verdict.sh` gives `reason=no-trend` for such a pass (STORY-537).
+
+### Added
+- A test, `test_shell_portability.py`, reads each shell script of relay (not `tests/`) and fails on a bash 4 form (an associative array, `mapfile`, a nameref, `${x,,}` and others), on a GNU awk function, and on an `awk -v` value with a command substitution, so CI on Ubuntu finds a script that stock macOS cannot run (STORY-537).
+
+## 5.5.4 — 2026-11-12
+
+### Fixed
+- `acpx-dispatch.sh` writes the prompt of each run to a new temporary folder outside the target repository, and removes it when it exits, also after a failure. Before, each run left an untracked `.acpx-prompts/` folder in the target repository, and a run with no `WORKTREE` (the dry run of `/relay:engines`) tried to write `/.acpx-prompts` and stopped with exit 1. A caller that sets `PROMPT_DIR` keeps its folder (STORY-25).
+
+## 5.5.3 — 2026-11-12
+
+### Fixed
+- The acpx floor error tells the user to install the tested version, `npm install -g acpx@<floor>` (0.21.1 today), not `acpx@latest`, which can install a version that relay did not test. The `/relay:setup` text names no version and points to the line of the floor script (STORY-27).
+
+## 5.5.2 — 2026-11-12
+
+### Fixed
+- `check-deps.sh` finds superpowers in the Claude config folder: `$CLAUDE_CONFIG_DIR/plugins` when the variable is set, else `~/.claude/plugins`. Before, a session with another config folder reported superpowers as missing when it was installed. A relative value gives no candidate (STORY-295, the rule of STORY-281).
+
+## 5.5.1 — 2026-11-12
+
+### Fixed
+- `check-deps.sh` no longer takes the superpowers plugin from a folder of the project (`<project>/.claude/plugins/superpowers`). Claude Code installs no plugin there, and a project can hold files that the person did not write. Before, such a folder made the check pass when superpowers was not installed, and the command failed later (STORY-216).
+
+## 5.5.0 — 2026-11-11
+
+### Changed
+- `/relay:setup` installs the `obra/superpowers` skills for codex at project level, into `<repository>/.agents/skills/<name>`, with `DISABLE_TELEMETRY=1 npx --yes skills@1.8.1 add '<source>#<commit>' --skill <name> -a codex -y` (STORY-390). The CLI and the commit are pinned, and the setup text holds the integrity value of the CLI and the rule that a new pin is a release at least 14 days old. Before it asks, setup runs the audit of the source with no telemetry and shows only the risk value of each partner (not proof of safety). After the install it lists the third-party text of each skill, and tells the user to commit `.agents/skills` and `skills-lock.json`.
+- The probe of the codex set (`check-deps.sh`) also accepts `<repository>/.agents/skills/<name>/SKILL.md` when git tracks that file. A relay child works in a worktree, so an untracked copy does not count.
+- The fallback (`install-skill-from-github.py`, user level) stays for the `engineering` row and for a machine with no `npx`. It takes the default branch with no pin, and setup says so before it asks.
+
 ## 5.4.4 — 2026-11-06
 
 ### Changed

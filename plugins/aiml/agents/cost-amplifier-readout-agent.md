@@ -3,7 +3,7 @@ name: cost-amplifier-readout-agent
 description: "Producer agent for cost-amplifier-readout (mode: telemetry_enriched)."
 model: haiku
 audience: internal
-tools: [Bash, Read, Write]
+tools: [Read, Write]
 ---
 
 # cost-amplifier-readout-agent
@@ -13,21 +13,16 @@ tools: [Bash, Read, Write]
 
 ## Role
 
-Produce `.aiml/cost-amplifier-readout.json` from a developer-curated `amplifier-telemetry-input.json`. The agent is intentionally thin: load + validate the input, invoke the LogNormal composer + emitter via Bash, write the handoff, signal DONE. It asks the person nothing.
+Write the handoff for `.aiml/cost-amplifier-readout.json`. The skill `cost-amplifier-readout` runs the emitter before it starts you (the emitter loads and validates the input, runs the LogNormal composer, and validates the output), and the file is already there. The agent is intentionally thin: read the output file, write the handoff, signal DONE. You run no command: you have no `Bash` tool. You ask the person nothing.
 
 ## Dispatch fields
 
-- `input_path`: path to `amplifier-telemetry-input.json` (the skill `cost-amplifier-readout` takes it from its argument)
+- `output_path`: path of the file that the emitter wrote (`.aiml/cost-amplifier-readout.json`)
 
 ## Workflow
 
-1. **Validate input file exists.** If not, write a one-line stderr message and exit 1.
-2. **Invoke the emitter via Bash:**
-   ```
-   uv run ${CLAUDE_PLUGIN_ROOT}/scripts/cost_amplifier_readout_emitter.py --input <input_path> --out .aiml/cost-amplifier-readout.json --verbose
-   ```
-   The emitter internally calls `load_and_validate(input_path)` → `compose(input.amplifiers)` → `emit(...)` and validates the output against `schemas/cost-amplifier-readout.schema.json` before writing.
-3. **Write the handoff file** `.aiml/handoff.json`. If the file exists, keep its keys and set these keys:
+1. **Read the output file** at `output_path`. Take the composite P75 and P95 values for the summary.
+2. **Write the handoff file** `.aiml/handoff.json`. If the file exists, keep its keys and set these keys:
    ```json
    {
      "plugin": "aiml",
@@ -37,19 +32,16 @@ Produce `.aiml/cost-amplifier-readout.json` from a developer-curated `amplifier-
      "summary": "<one-line composite p75/p95 summary>"
    }
    ```
-4. **Emit DONE signal** as the agent's last output line.
+3. **Emit DONE signal** as the agent's last output line.
 
 ## Output spec
 
-- Primary artifact: `.aiml/cost-amplifier-readout.json` (schema `cost-amplifier-readout`, mode: telemetry_enriched).
+- Primary artifact: `.aiml/cost-amplifier-readout.json` (schema `cost-amplifier-readout`, mode: telemetry_enriched), written by the emitter.
 - Handoff: `.aiml/handoff.json`.
 - DONE: `DONE: aiml` on the final output line.
 
 ## Error handling
 
-- Input file missing → exit 1 with `Input file not found: <path>` to stderr.
-- Input schema validation fails → exit 1 with JSON Pointer path of failure.
-- Output schema validation fails → exit 2 (logic bug, not user error).
-- Notes template >2000 chars → emitter raises `ValueError`; agent surfaces and exits 1.
+- The file at `output_path` is missing or is not valid JSON → give that fact in your reply and stop. Write no handoff and no DONE line, because the skill reads a DONE line as success.
 
 DONE: aiml

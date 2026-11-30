@@ -1,5 +1,52 @@
 # Changelog
 
+## 1.2.1
+
+- Use the Sofa HITL question format in Architecture Explore, with source context, one question, options, pros and cons, and one recommended option.
+- Ask for additional information sources at intake. Query registered local graphs through `knowledge:ask` and review supplied documents or code before each exploration question. Reuse context when it still answers the same point and report retrieval limits without inventing evidence.
+
+## 1.2.0
+
+- Add `/architecture:explore` to review evidence and discover architecture choices one question at a time, with or without an existing application or product requirements.
+- Record accepted choices through `architecture:learn`. Keep rejected and deferred choices outside the ADR set. Review external decisions before adoption and request approval before saving deferred findings as knowledge.
+- Add accepted-decision coverage across eight architecture areas. Keep `area` unchanged, use optional `map_area` for coverage, and let the person select the areas required for the first build. Refuse unfinished accepted records instead of counting them as coverage.
+- Compare decisions with product requirements after source review and at the end. Report conflicts and gaps without changing the requirements.
+- Continue from accepted decisions and open choices when evidence changes. Confirm replacements and leave unrelated decisions unchanged.
+- Supply required model facts and dated evidence during mapped creation. Keep independent amendment behavior, and retire records with the correct lifecycle and OKF status.
+
+## 1.1.0
+
+- Use `knowledge:ask` as the normal evidence reader before domain page reads. Requires knowledge 2.0.0 or later; the manifest dependency remains `knowledge` because it has no version floor field. The shared reader takes a question only and searches local registered graphs. No plugin-specific ponder is added.
+- Keep source lifecycle, amendments, partial supersession, archive history, extra corpora, legacy registers, and exact decision sets.
+- Known single read queries leave the brain hook without regeneration; write commands retain regeneration and both checks.
+- Live checks and speed or cost measurements remain separate; offline tests do not establish a performance gain.
+
+## 1.0.14
+
+### Fixed
+- The code, the tests and the verbatim templates have no old ruff F or E9 finding (STORY-431). 6 unused imports are removed, in `scripts/scaffold.py`, `tests/test_adr_py.py`, `tests/test_claude_md_router.py` and `templates/verbatim/tests/test_lifecycle.py`. The test `test_the_vendored_scripts_import_only_the_standard_library` in `templates/verbatim/tests/test_adr_lint.py` no longer builds the unused set `guarded`. No check of any test is weaker. The change to `templates/verbatim/` deletes 4 lines and adds none.
+- A project with the deterministic gate (`--gate-deterministic`) gets this fix in its copy `tests/adr/test_adr_lint.py` only when `/architecture:setup --refresh` runs. No project has a copy of `test_lifecycle.py`, because `scaffold.py` does not copy it. The public export leaves out `templates/verbatim/tests/` until STORY-439.
+
+## 1.0.13
+
+### Changed
+- The issue offer of `architecture:learn` shows the full issue body, asks a second question that says that `ai-advanced-futures/cc-plugins` is public, and opens the issue only after a yes to the second question (STORY-286). Before, it opened the issue after the first yes, which was to the offer and not to the text.
+
+## 1.0.12
+
+### Fixed
+- `adr.py set` keeps a time as the text that you give. Before, it wrote `2026-11-09T19:00:00Z` as `2026-11-09 19:00:00+00:00` (STORY-276).
+
+## 1.0.11
+
+### Changed
+- `probe-plugin.sh` finds another plugin in the Claude config folder: `$CLAUDE_CONFIG_DIR` when it is set, else `~/.claude`. Before, a session with the variable set found no install of another plugin, and the step that needed it gave no result and no error (STORY-281).
+
+## 1.0.10
+
+### Changed
+- The plugin finder does not take a plugin from the `.claude/plugins/` folder of the project (STORY-202).
+
 ## 1.0.9
 
 ### Changed

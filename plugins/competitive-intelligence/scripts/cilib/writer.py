@@ -94,11 +94,32 @@ def log(root, operation, text, actor=None) -> None:
     logbook.append(bundle_dir(root) / "log.md", operation, text, actor or schema.plugin_actor())
 
 
+class _TextTimeLoader(yaml.SafeLoader):
+    """A SafeLoader that reads a date or a time as the text that the person gave (STORY-275, as STORY-186).
+
+    No competitive-intelligence field takes a YAML date: the time fields are strings in the schema, and the
+    page read turns each date into text. So a value such as 2026-11-06T22:21:48Z stays
+    that text, at each depth of a list or a map.
+    """
+
+
+_TextTimeLoader.yaml_implicit_resolvers = {
+    first: [(tag, regexp) for tag, regexp in resolvers if tag != "tag:yaml.org,2002:timestamp"]
+    for first, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items()
+}
+
+
 def parse_set(item) -> tuple[str, object]:
     if "=" not in item:
         raise UsageError(f"{item!r} is not KEY=VALUE")
     key, value = item.split("=", 1)
-    return key.strip(), (yaml.safe_load(value) if value.strip() else "")
+    return key.strip(), (yaml.load(value, Loader=_TextTimeLoader) if value.strip() else "")
+
+
+# The slot that names, for each field of a shared page, the run that gave its value. A person who sets a field
+# is the owner of its value, and no run is newer than a person (STORY-185).
+FIELD_RUNS = "field_runs"
+PERSON_RUN = "(person)"
 
 
 def _apply(frontmatter, pairs, verb) -> None:
@@ -145,8 +166,19 @@ def create(root, type_name, title, description, fields=None, body=None, actor=No
 
 
 def new(root, type_name, title, description, pairs=(), actor=None) -> Path:
+    require_type(type_name)
     fields = {}
     _apply(fields, pairs, "new")
+    if schema.slot_ok(type_name, FIELD_RUNS, {}):
+        # The title, the description and each field of a page that a person makes are the person's (STORY-185).
+        given = ["title", "description", *(parse_set(item)[0] for item in pairs)]
+        fields[FIELD_RUNS] = dict.fromkeys((key for key in given if key != FIELD_RUNS), PERSON_RUN)
+    elif type_name != "Run" and not schema.edge_values(fields, "run"):
+        # A page of this type belongs to 1 run, and the check refuses it with no run (CI-run, STORY-222).
+        shared = ", ".join(name for name in schema.types() if schema.slot_ok(name, FIELD_RUNS, {}))
+        article = "an" if type_name[0] in "AEIOU" else "a"
+        raise DataError(f"{article} {type_name} page belongs to 1 run, so nothing is written: add --set run=[/runs/RUN-NN.md]. "
+                        f"Only a page of the type {shared} can have no run.")
     return create(root, type_name, title, description, fields, None, actor)
 
 
@@ -154,6 +186,11 @@ def set_fields(root, key, pairs, actor=None) -> Path:
     _bundle, path, page = _load(root, key)
     frontmatter = dict(page.frontmatter)
     _apply(frontmatter, pairs, "set")
+    if schema.slot_ok(page.type, FIELD_RUNS, {}):
+        # A field that a person sets is kept: no run replaces it (STORY-185). `ingest` ranks PERSON_RUN above each run.
+        runs = dict(frontmatter.get(FIELD_RUNS) or {})
+        runs.update({parse_set(item)[0]: PERSON_RUN for item in pairs if parse_set(item)[0] != FIELD_RUNS})
+        frontmatter[FIELD_RUNS] = runs
     frontmatter["generated"] = stamp(actor)
     write_page(root, path, frontmatter, page.body, page.type)
     return path

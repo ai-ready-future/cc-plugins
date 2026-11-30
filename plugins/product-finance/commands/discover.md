@@ -1,6 +1,6 @@
 ---
 description: Discovery stage financial analysis with market sizing (TAM/SAM/SOM), revenue opportunity, and CAC estimates by channel
-allowed-tools: Bash(uv run ${CLAUDE_PLUGIN_ROOT}/scripts/*)
+allowed-tools: Bash(uv run ${CLAUDE_PLUGIN_ROOT}/scripts/result_name.py *), Bash(uv run ${CLAUDE_PLUGIN_ROOT}/scripts/jtbd_read.py *), Bash(uv run ${CLAUDE_PLUGIN_ROOT}/scripts/market_sizing_calculator.py *), Bash(uv run ${CLAUDE_PLUGIN_ROOT}/scripts/plugin_result/plugin_result_check.py *), Edit(/.product-finance/**), Read(/${CLAUDE_PLUGIN_ROOT}/.claude-plugin/plugin.json), Read(/${CLAUDE_PLUGIN_ROOT}/agents/market-analyzer.md), Read(/${CLAUDE_PLUGIN_ROOT}/templates/assumptions.json), Read(/${CLAUDE_PLUGIN_ROOT}/skills/analysis-market-sizing/SKILL.md), Read(/${CLAUDE_PLUGIN_ROOT}/skills/calculations-unit-economics/SKILL.md)
 ---
 
 # Product Finance Discover Command
@@ -1438,7 +1438,7 @@ In a person's run, call `scripts/market_sizing_calculator.py` with the collected
 uv run ${CLAUDE_PLUGIN_ROOT}/scripts/market_sizing_calculator.py --assumptions .product-finance/assumptions.json --output .product-finance/discovery-report.json --jtbd-data <jtbd file>
 ```
 
-In a person's run only, pass `--jtbd-data` the file that `scripts/jtbd_read.py` wrote (**Person run**), else leave the option out. When the script exits with any code other than 0 and 3, whether it stops before it reads the file or after, work the figures out with the formulas above, with no code at all, and end each result's `method` with: Computed by the model from the formula stated in the command; no script ran. An exit with code 3 is not that case: follow **Calculator run**. A plugin run reads no `assumptions.json`, so it works the figures out with the formulas above.
+In a person's run only, pass `--jtbd-data` the file that `scripts/jtbd_read.py` wrote (**Person run**), else leave the option out. When the first run exits with code 2, or with code 1 and `Error: Assumptions file not found:`, `Error loading assumptions:` or `Error: Invalid JSON in assumptions file:`, correct the command text, the path or the JSON syntax of the file, change no value, and run it once more; make this correction once. When any later run exits with a code other than 0 and 3, or the first run exits with code 1 and any other message or with a code other than 0, 1, 2 and 3, work the figures out with the formulas above, with no code at all, and end each result's `method` with: Computed by the model from the formula stated in the command; no script ran. An exit with code 3 is not that case: follow **Calculator run**; a corrected run that exits with code 3 is the first exit with code 3 there. A plugin run reads no `assumptions.json`, so it works the figures out with the formulas above.
 
 **JTBD Integration Logic:**
 
@@ -1560,7 +1560,7 @@ else:
 
 ## References
 
-- **Schema:** `templates/assumptions.json` - Market and segment data structure
+- **Schema:** `${CLAUDE_PLUGIN_ROOT}/templates/assumptions.json` - Market and segment data structure
 - **JTBD Integration:** the jtbd graph, read with `scripts/jtbd_read.py` - segment and willingness-to-pay results
 - **Methodology:** `BRAINSTORMING.md` - TAM/SAM/SOM framework and CAC estimation
 - **Benchmarks:** Industry-standard CAC by channel and LTV:CAC ratios

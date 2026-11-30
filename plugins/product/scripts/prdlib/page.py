@@ -7,6 +7,7 @@ from pathlib import Path
 import yaml
 
 from . import DataError
+from .textsafe import escape_controls
 
 try:
     # libyaml reads a frontmatter about 7 times faster. The pure-Python
@@ -21,6 +22,24 @@ except ImportError:  # pragma: no cover - depends on the pyyaml build
 def safe_load(text):
     """yaml.safe_load through the fastest loader this pyyaml build has."""
     return yaml.load(text, Loader=_Loader)
+
+
+class _TextTimeLoader(yaml.SafeLoader):
+    """A SafeLoader that reads a date or a time as the text that the person gave (STORY-276, as STORY-186).
+
+    Each date field of the product schema is a string, so a value such as
+    2026-11-09T19:00:00Z stays that text, at each depth of a list or a map."""
+
+
+_TextTimeLoader.yaml_implicit_resolvers = {
+    first: [(tag, regexp) for tag, regexp in resolvers if tag != "tag:yaml.org,2002:timestamp"]
+    for first, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items()
+}
+
+
+def load_set_value(text):
+    """The value of one `set` or `new --set` item, read as YAML with a date or a time kept as text."""
+    return yaml.load(text, Loader=_TextTimeLoader)
 
 
 def safe_dump(data, **kwargs) -> str:
@@ -51,8 +70,8 @@ TYPE_FIELDS = (
     "commit", "results",
 )
 RELATIONSHIP_FIELDS = (
-    "serves", "addresses", "depends_on", "includes", "measures", "guards",
-    "threatens", "constrains", "about", "supersedes",
+    "serves", "addresses", "describes", "depends_on", "includes", "measures",
+    "guards", "threatens", "constrains", "about", "supersedes",
     "parent", "blocked_by", "milestone", "owner", "discovered_from", "item",
     "traces", "drifted",
 )
@@ -100,13 +119,15 @@ def normalise(value):
 def load_page(path: Path) -> Page:
     fm_text, body = split_frontmatter(path.read_text(encoding="utf-8"))
     if fm_text is None:
-        raise DataError(f"{path}: the page has no frontmatter")
+        raise DataError(f"{escape_controls(path)}: the page has no frontmatter")
     try:
         data = safe_load(fm_text)
     except yaml.YAMLError as error:
-        raise DataError(f"{path}: the frontmatter does not parse: {error}")
+        raise DataError(f"{escape_controls(path)}: the frontmatter does not "
+                        f"parse: {escape_controls(error)}")
     if not isinstance(data, dict):
-        raise DataError(f"{path}: the frontmatter is not a mapping")
+        raise DataError(f"{escape_controls(path)}: the frontmatter is not a "
+                        "mapping")
     return Page(path=path, frontmatter=normalise(data), body=body)
 
 
